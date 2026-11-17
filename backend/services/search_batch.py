@@ -82,10 +82,14 @@ Each candidate has:
 
 Scoring Guidelines:
 - Score from 1 (poor match) to 100 (perfect match).
-- Core Skills & Role Alignment: Award strong scores (70 to 95) when the candidate demonstrates key technologies and domain roles requested in the job description.
-- Experience Alignment: When years of experience is explicitly specified in the job description, candidates who satisfy or exceed that requirement should receive higher scores. Candidates with insufficient experience should receive lower scores.
-- Comprehensive Evaluation: If a candidate has strong core skills (e.g. AWS, Kubernetes, Docker, CI/CD) and matching roles (e.g. DevOps Engineer), do not penalize them severely for a single secondary tool.
-- Be fair, consistent, and objective.
+- Skills & Role Alignment: Award strong baseline scores (70 to 88) when the candidate has matching core technologies, languages, and relevant role titles.
+- Experience Requirement is a Minimum (Never a Ceiling):
+  * When a job description specifies an experience requirement (e.g. 'N years of experience'):
+    - Candidates who meet or exceed this requirement (experience >= N) MUST receive an experience bonus (+5 to +10 points) over their baseline. Their score MUST INCREASE when the required experience is satisfied.
+    - Candidates with fewer years than requested (experience < N) should be penalized.
+    - NEVER apply an 'over-qualification' penalty for exceeding the requested years (e.g. 22 years for a 20-year requirement, or 6 years for a 6-year requirement).
+- Comprehensive Evaluation: If a candidate has strong foundational skills (e.g. Python, SQL, R, Docker, Kubernetes) and matching senior roles, do not penalize them severely for a single secondary tool or framework.
+- Be consistent, fair, and objective.
 
 ---
 
