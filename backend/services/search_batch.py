@@ -5,24 +5,45 @@ import json
 import threading
 import warnings
 import logging
-from typing import List, Optional
-
-# Suppress benign third-party library deprecation and rate-limit advisory logs
-logging.getLogger("huggingface_hub").setLevel(logging.ERROR)
-warnings.filterwarnings("ignore", message=".*tokenize.*")
-warnings.filterwarnings("ignore", message=".*_target_device.*")
+from typing import List
 from pydantic import BaseModel, Field
 from qdrant_client import QdrantClient
-from qdrant_client.models import PointStruct, VectorParams, Distance
 from langchain_core.output_parsers import PydanticOutputParser
 from langchain_core.prompts import PromptTemplate
 from config import settings
 
 # === CONFIG ===
 QDRANT_COLLECTION = getattr(settings, "qdrant_collection", "resume_vectors")
-GROQ_MODEL = os.getenv("GROQ_MODEL", "llama-3.3-70b-versatile")
 BATCH_SIZE = 10
-api = settings.api
+
+def resolve_groq_model(api_key: str) -> str:
+    env_model = settings.model_name
+    if env_model:
+        return env_model
+    try:
+        from groq import Groq
+        client = Groq(api_key=api_key)
+        available = [m.id for m in client.models.list().data]
+        candidates = [
+            "openai/gpt-oss-120b",
+            "openai/gpt-oss-20b",
+            "llama-3.3-70b-versatile",
+            "llama-3.1-70b-versatile",
+            "llama-3.1-8b-instant",
+            "qwen/qwen3.8-27b"
+        ]
+        for c in candidates:
+            if c in available:
+                print(f"⚡ Active Groq model resolved: {c}")
+                return c
+        for m in available:
+            if "whisper" not in m and "guard" not in m:
+                return m
+    except Exception as e:
+        print(f"⚠️ Could not query Groq models list ({e}), falling back to default.")
+    return "openai/gpt-oss-120b"
+
+GROQ_MODEL = None
 
 # === Pydantic Schema for Output ===
 class CandidateScore(BaseModel):
@@ -104,21 +125,34 @@ def get_embedder():
 _llm = None
 _chain = None
 
-def get_llm():
-    global _llm
-    if _llm is None:
+def get_llm(model_override: str = None):
+    global _llm, GROQ_MODEL
+    current_key = settings.search_api_key
+    if model_override:
+        GROQ_MODEL = model_override
         from langchain_groq import ChatGroq
         _llm = ChatGroq(
             model=GROQ_MODEL,
             temperature=0,
             max_tokens=4096,
-            api_key=os.getenv("GROQ_API_KEY", api)
+            api_key=current_key
+        )
+        return _llm
+
+    if _llm is None:
+        GROQ_MODEL = resolve_groq_model(current_key)
+        from langchain_groq import ChatGroq
+        _llm = ChatGroq(
+            model=GROQ_MODEL,
+            temperature=0,
+            max_tokens=4096,
+            api_key=current_key
         )
     return _llm
 
-def get_chain():
+def get_chain(force_refresh: bool = False):
     global _chain
-    if _chain is None:
+    if _chain is None or force_refresh:
         llm = get_llm()
         _chain = prompt | llm | parser
     return _chain
@@ -128,15 +162,22 @@ def run_search_pipeline(job_description: str, top_k: int = 10) -> List[Candidate
     embedder = get_embedder()
     chain = get_chain()
 
-    query_instruction = "Represent the job description for matching resumes:"
-    query_vector = embedder.encode([[query_instruction, job_description]])[0].tolist()
+    # Respect the top_k requested by recruiter from frontend slider (clamped between 3 and 30)
+    target_k = max(3, min(top_k, 30))
 
+    # Budget JD token length to keep prompts well within Groq rate limits
+    clean_jd = (job_description or "").strip()[:2000]
+
+    query_instruction = "Represent the job description for matching resumes:"
+    query_vector = embedder.encode([[query_instruction, clean_jd]])[0].tolist()
+
+    # Step 1: Broad semantic retrieval via Qdrant for exactly target_k candidates
     search_results = qdrant.query_points(
         collection_name=QDRANT_COLLECTION,
         query=query_vector,
         score_threshold=0.45,
         with_payload=True,
-        limit=50,
+        limit=target_k,
     ).points
 
     if not search_results:
@@ -145,14 +186,24 @@ def run_search_pipeline(job_description: str, top_k: int = 10) -> List[Candidate
             collection_name=QDRANT_COLLECTION,
             query=query_vector,
             with_payload=True,
-            limit=50,
+            limit=target_k,
         ).points
 
+    # Map Qdrant vector scores for intelligent fallback ranking (normalized 1-100)
+    vector_scores = {}
+    for p in search_results:
+        doc_id = p.payload.get("document_id") if p.payload else None
+        if doc_id:
+            raw_score = getattr(p, "score", 0.65) or 0.65
+            scaled = int(min(98, max(45, raw_score * 100)))
+            vector_scores[doc_id] = scaled
+
+    # Step 2: Extract structured candidate payload for LLM evaluation (exactly target_k candidates)
     candidate_payloads = [
         {
             "id": p.payload.get("document_id"),
-            "skills": p.payload.get("skills", []),
-            "roles": p.payload.get("roles", []),
+            "skills": (p.payload.get("skills") or [])[:10],
+            "roles": (p.payload.get("roles") or [])[:3],
             "experience": p.payload.get("experience", 0),
         }
         for p in search_results
@@ -160,43 +211,83 @@ def run_search_pipeline(job_description: str, top_k: int = 10) -> List[Candidate
     ]
 
     all_ranked = []
+    seen_ids = set()
 
+    # Step 3: Batch evaluation with rate-limit pacing and backoff
     for i in range(0, len(candidate_payloads), BATCH_SIZE):
         batch = candidate_payloads[i:i + BATCH_SIZE]
-        try:
-            result = chain.invoke({
-                "job_description": job_description,
-                "candidates": json.dumps(batch),
-                "format_instructions": parser.get_format_instructions()
-            })
-            all_ranked.extend(result.results)
-        except Exception as e:
-            print(f"⚠️ Batch {i//BATCH_SIZE + 1} primary parsing issue ({e}). Using resilient recovery...")
+        batch_num = i // BATCH_SIZE + 1
+
+        # Smooth out token arrival rate to prevent burst-limit triggers
+        if i > 0:
+            time.sleep(0.5)
+
+        success = False
+        for attempt in range(2):
             try:
-                llm = get_llm()
-                raw_response = (prompt | llm).invoke({
-                    "job_description": job_description,
+                result = chain.invoke({
+                    "job_description": clean_jd,
                     "candidates": json.dumps(batch),
                     "format_instructions": parser.get_format_instructions()
                 })
-                raw_text = raw_response.content if hasattr(raw_response, 'content') else str(raw_response)
-                
-                # Extract all successfully completed {"id": "...", "score": ...} patterns
-                matches = re.findall(r'\{\s*"id"\s*:\s*"([^"]+)"\s*,\s*"score"\s*:\s*(\d+)\s*\}', raw_text)
-                if matches:
-                    seen_ids = set()
-                    for cid, sc in matches:
-                        if cid not in seen_ids:
-                            all_ranked.append(CandidateScore(id=cid, score=int(sc)))
-                            seen_ids.add(cid)
-                    print(f"✅ Recovered {len(seen_ids)} valid candidate scores from Batch {i//BATCH_SIZE + 1}!")
+                for r in result.results:
+                    if r.id not in seen_ids:
+                        all_ranked.append(r)
+                        seen_ids.add(r.id)
+                success = True
+                break
+            except Exception as e:
+                err_str = str(e).lower()
+                # If Groq 429 rate limit is encountered, wait and retry smoothly
+                if "rate_limit" in err_str or "429" in err_str or "rate limit" in err_str:
+                    wait_time = 3.0
+                    match = re.search(r"try again in ([\d\.]+)s", err_str)
+                    if match:
+                        wait_time = float(match.group(1)) + 0.5
+                    print(f"⚠️ Groq 8k TPM rate limit reached on Batch {batch_num}. Pausing for {wait_time:.1f}s before retry...")
+                    time.sleep(wait_time)
+                    continue
+                elif "model_not_found" in err_str or "does not exist" in err_str:
+                    print(f"⚠️ Model '{GROQ_MODEL}' unavailable. Switching to 'openai/gpt-oss-120b'...")
+                    get_llm(model_override="openai/gpt-oss-120b")
+                    chain = get_chain(force_refresh=True)
+                    continue
                 else:
-                    # Graceful fallback: assign baseline score so candidates are still accessible
-                    for c in batch:
-                        all_ranked.append(CandidateScore(id=c["id"], score=50))
-            except Exception as e2:
-                print(f"⚠️ Resilient fallback failed for Batch {i//BATCH_SIZE + 1}: {e2}")
-                for c in batch:
-                    all_ranked.append(CandidateScore(id=c["id"], score=50))
+                    # Non-rate-limit parsing error: try regex recovery from raw LLM output
+                    print(f"⚠️ Batch {batch_num} parsing warning ({e}). Using resilient recovery...")
+                    try:
+                        llm = get_llm()
+                        raw_response = (prompt | llm).invoke({
+                            "job_description": clean_jd,
+                            "candidates": json.dumps(batch),
+                            "format_instructions": parser.get_format_instructions()
+                        })
+                        raw_text = raw_response.content if hasattr(raw_response, 'content') else str(raw_response)
+                        matches = re.findall(r'\{\s*"id"\s*:\s*"([^"]+)"\s*,\s*"score"\s*:\s*(\d+)\s*\}', raw_text)
+                        if matches:
+                            for cid, sc in matches:
+                                if cid not in seen_ids:
+                                    all_ranked.append(CandidateScore(id=cid, score=int(sc)))
+                                    seen_ids.add(cid)
+                            success = True
+                    except Exception as rec_err:
+                        print(f"⚠️ Resilient raw recovery failed: {rec_err}")
+                    break
+
+        if not success:
+            # Fall back to Qdrant semantic vector similarity score if LLM was rate-limited
+            for c in batch:
+                cid = c["id"]
+                if cid not in seen_ids:
+                    sc = vector_scores.get(cid, 65)
+                    all_ranked.append(CandidateScore(id=cid, score=sc))
+                    seen_ids.add(cid)
+
+    # Step 4: Include any remaining candidates from Qdrant vector search if needed
+    for p in search_results:
+        doc_id = p.payload.get("document_id") if p.payload else None
+        if doc_id and doc_id not in seen_ids:
+            all_ranked.append(CandidateScore(id=doc_id, score=vector_scores.get(doc_id, 55)))
+            seen_ids.add(doc_id)
 
     return sorted(all_ranked, key=lambda x: x.score, reverse=True)[:top_k]

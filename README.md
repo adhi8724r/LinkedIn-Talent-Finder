@@ -51,7 +51,10 @@ Set your local database credentials and Groq API key in `backend/.env`:
 postgres_url=postgresql://<DB_USERNAME>:<DB_PASSWORD>@localhost:5433/resume_db
 qdrant_host=http://localhost:6333
 SECRET_KEY=your_secret_key_here
-api=your_groq_api_key_here
+# Dedicated Groq keys to eliminate rate limiting between ingestion and search:
+GROQ_INGEST_API_KEY=your_groq_ingest_api_key_here
+GROQ_SEARCH_API_KEY=your_groq_search_api_key_here
+GROQ_MODEL=openai/gpt-oss-120b
 ```
 
 3. **Install Dependencies & Launch FastAPI Server**:

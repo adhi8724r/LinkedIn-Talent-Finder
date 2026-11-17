@@ -8,7 +8,7 @@ from pydantic import BaseModel, ConfigDict
 from typing import List, Optional
 from sqlalchemy.orm import Session
 from services.search_batch import run_search_pipeline
-from db import SessionLocal, get_db
+from db import get_db
 from models import Resume, SearchHistory
 from utils.jwt import verify_token
 import traceback
@@ -60,6 +60,14 @@ def find_resume_file(name: str, email: str) -> Optional[str]:
         return os.path.join(RESUMES_DIR, best_file)
     return None
 
+def resolve_resume_file(profile: Resume) -> Optional[str]:
+    """Resolve physical path to candidate's resume file, falling back to name/email match."""
+    if profile.filename:
+        direct = os.path.join(RESUMES_DIR, profile.filename)
+        if os.path.exists(direct):
+            return direct
+    return find_resume_file(profile.name, profile.email)
+
 def extract_file_content(file_path: str):
     ext = os.path.splitext(file_path)[1].lower()
     try:
@@ -69,7 +77,10 @@ def extract_file_content(file_path: str):
             paragraphs = [p.text.strip() for p in doc.paragraphs if p.text.strip()]
             return {"type": "docx", "text": "\n\n".join(paragraphs), "paragraphs": paragraphs}
         elif ext == ".pdf":
-            import fitz
+            try:
+                import pymupdf as fitz
+            except ImportError:
+                import fitz
             paragraphs = []
             with fitz.open(file_path) as doc:
                 for page in doc:
@@ -259,7 +270,7 @@ async def preview_resume(document_id: str, db: Session = Depends(get_db)):
         }
 
     # 2. Fallback: Search disk if not yet backfilled
-    file_path = find_resume_file(profile.name, profile.email)
+    file_path = resolve_resume_file(profile)
     if not file_path or not os.path.exists(file_path):
         return {
             "name": clean_display_name(profile.name),
@@ -293,10 +304,7 @@ async def download_resume(document_id: str, db: Session = Depends(get_db)):
     if not profile:
         raise HTTPException(status_code=404, detail="Candidate not found")
         
-    file_path = os.path.join(RESUMES_DIR, profile.filename) if profile.filename else None
-    if not file_path or not os.path.exists(file_path):
-        file_path = find_resume_file(profile.name, profile.email)
-        
+    file_path = resolve_resume_file(profile)
     if not file_path or not os.path.exists(file_path):
         raise HTTPException(status_code=404, detail="Resume file not found")
         
@@ -309,10 +317,7 @@ async def stream_raw_resume(document_id: str, db: Session = Depends(get_db)):
     if not profile:
         raise HTTPException(status_code=404, detail="Candidate not found")
         
-    file_path = os.path.join(RESUMES_DIR, profile.filename) if profile.filename else None
-    if not file_path or not os.path.exists(file_path):
-        file_path = find_resume_file(profile.name, profile.email)
-        
+    file_path = resolve_resume_file(profile)
     if not file_path or not os.path.exists(file_path):
         raise HTTPException(status_code=404, detail="Resume file not found")
         

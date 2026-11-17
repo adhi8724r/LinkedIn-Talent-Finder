@@ -19,9 +19,12 @@ from utils.qdrant_client import setup_qdrant, client as qdrant_client
 from qdrant_client.models import PointStruct
 
 try:
-    import fitz  # PyMuPDF
+    import pymupdf as fitz
 except ImportError:
-    fitz = None
+    try:
+        import fitz
+    except ImportError:
+        fitz = None
 
 try:
     import docx
@@ -67,27 +70,98 @@ def extract_text(filepath: str) -> str:
 
 def extract_candidate_info(filename: str, text: str) -> Dict[str, Any]:
     """
-    Extracts structured candidate profile. Uses Groq LLM if available,
-    with robust heuristic fallback.
+    Extracts structured candidate profile attributes using Groq LLM.
+    Accurately extracts real name, email, mobile number, years_experience, skills, roles, and location.
+    Falls back gracefully if LLM is unavailable.
     """
     base_name = os.path.splitext(os.path.basename(filename))[0]
     clean_name = re.sub(r"^(Dice_Profile_|Dice_Resume_CV_|Resume[_ -]+|_resume[_ -]+|CV[_ -]+)", "", base_name, flags=re.I)
     clean_name = re.sub(r"\s+20\d\d.*$", "", clean_name).strip()
     clean_name = clean_name.replace("_", " ").replace("+", " ").strip()
 
-    # Extract email heuristic
+    # 1. Primary: Use Groq LLM to analyze and extract structured attributes
+    try:
+        from groq import Groq
+        from services.search_batch import resolve_groq_model
+
+        groq_key = settings.ingest_api_key
+        if groq_key:
+            model = resolve_groq_model(groq_key)
+            client = Groq(api_key=groq_key)
+            prompt = f"""You are an expert HR talent parser. Analyze the following candidate resume text and extract structured profile attributes.
+
+Resume Text:
+\"\"\"{text[:4000]}\"\"\"
+
+Return ONLY a valid JSON object with these exact keys:
+- "name": string (Candidate's real full name. Do not include filename prefixes or extensions. If not clearly stated, return "N/A")
+- "email": string (Email address or "N/A")
+- "mobile_number": string (Phone number or "N/A")
+- "years_experience": float (Total professional work experience in years. If student/intern return 0.5. If fresher return 0.0)
+- "skills": list of strings (All relevant technical skills, tools, frameworks, and domain expertise)
+- "prev_roles": list of strings (Previous job titles or roles held)
+- "location": string (Current city/state/country or "Remote / Hybrid")
+"""
+            resp = client.chat.completions.create(
+                model=model,
+                messages=[{"role": "user", "content": prompt}],
+                response_format={"type": "json_object"},
+                temperature=0.0
+            )
+            raw_json = resp.choices[0].message.content.strip()
+            data = json.loads(raw_json)
+
+            name = data.get("name")
+            if not name or name.strip().lower() in ["n/a", "candidate", "none", "unknown"]:
+                name = clean_name or "Candidate"
+
+            email = data.get("email")
+            if not email or "@" not in email or email.strip().lower() in ["n/a", "none"]:
+                email_match = re.search(r"[\w\.-]+@[\w\.-]+\.\w+", text)
+                email = email_match.group(0) if email_match else f"{name.lower().replace(' ', '.')}@example.com"
+
+            mobile = data.get("mobile_number")
+            if not mobile or mobile.strip().lower() in ["n/a", "none"]:
+                phone_match = re.search(r"(\+?\d{1,3}[-.\s]?)?(\(?\d{3}\)?[-.\s]?)?\d{3}[-.\s]?\d{4}", text)
+                mobile = phone_match.group(0).strip() if phone_match else "N/A"
+
+            try:
+                exp = float(data.get("years_experience", 0.0))
+            except Exception:
+                exp = 1.0
+
+            skills = data.get("skills") or []
+            if isinstance(skills, str):
+                skills = [s.strip() for s in skills.split(",") if s.strip()]
+
+            roles = data.get("prev_roles") or []
+            if isinstance(roles, str):
+                roles = [r.strip() for r in roles.split(",") if r.strip()]
+
+            location = data.get("location") or "Remote / Hybrid"
+
+            return {
+                "name": name.strip(),
+                "email": email.strip(),
+                "mobile_number": mobile.strip(),
+                "years_experience": round(exp, 1),
+                "skills": skills[:25] if skills else ["Software Engineering"],
+                "prev_roles": roles[:10] if roles else ["Professional"],
+                "location": location.strip()
+            }
+    except Exception as err:
+        print(f"⚠️ LLM extraction fallback for {filename}: {err}")
+
+    # 2. Resilient Fallback: Contextual Regex
     email_match = re.search(r"[\w\.-]+@[\w\.-]+\.\w+", text)
     email = email_match.group(0) if email_match else f"{clean_name.lower().replace(' ', '.')}@example.com"
 
-    # Extract phone heuristic
     phone_match = re.search(r"(\+?\d{1,3}[-.\s]?)?(\(?\d{3}\)?[-.\s]?)?\d{3}[-.\s]?\d{4}", text)
     mobile = phone_match.group(0).strip() if phone_match else "N/A"
 
-    # Extract years heuristic
-    exp_match = re.search(r"(\d+(?:\.\d+)?)\+?\s*years?(?:\s+of)?\s+experience", text, re.I)
-    years_exp = float(exp_match.group(1)) if exp_match else 3.5
+    exp_match = re.search(r"(\d+(?:\.\d+)?)\+?\s*years?(?:\s+of)?(?:\s+[\w-]+){0,3}\s+experience", text, re.I)
+    years_exp = float(exp_match.group(1)) if exp_match else 1.0
 
-    # Extract skills heuristic
     common_skills = [
         "Python", "JavaScript", "TypeScript", "React", "Node.js", "Java", "Spring Boot",
         "SQL", "PostgreSQL", "MySQL", "MongoDB", "AWS", "Azure", "Docker", "Kubernetes",
@@ -98,7 +172,6 @@ def extract_candidate_info(filename: str, text: str) -> Dict[str, Any]:
     if not detected_skills:
         detected_skills = ["Software Engineering", "Problem Solving"]
 
-    # Extract prev roles heuristic
     common_roles = [
         "Full Stack Developer", "Frontend Developer", "Backend Developer", "Software Engineer",
         "DevOps Engineer", "Data Scientist", "Data Engineer", "Database Administrator",

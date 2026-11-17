@@ -1,5 +1,5 @@
 from typing import Optional
-from pydantic import BaseModel, EmailStr, ConfigDict
+from pydantic import BaseModel, EmailStr
 
 class SignUpRequest(BaseModel):
     name: str
@@ -12,11 +12,3 @@ class SignUpRequest(BaseModel):
 class LoginRequest(BaseModel):
     email: EmailStr
     password: str
-
-class ResumeOut(BaseModel):
-    ...
-    model_config = ConfigDict(from_attributes=True)
-        
-class JobDescriptionInput(BaseModel):
-    description: str  
-    top_k: int  

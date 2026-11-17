@@ -1,11 +1,9 @@
-# routes/auth.py
-from fastapi import Request
-from fastapi import APIRouter, HTTPException, Depends
+from fastapi import APIRouter, HTTPException, Depends, Request
 from sqlalchemy.orm import Session
 from schemas import LoginRequest, SignUpRequest
 from utils.jwt import create_access_token, verify_token
 from models import User
-from db import SessionLocal, get_db
+from db import get_db
 import bcrypt
 
 router = APIRouter()

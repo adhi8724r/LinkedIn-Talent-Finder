@@ -17,5 +17,33 @@ class Settings(BaseSettings):
     qdrant_collection: str = "resume_vectors"
     embedding_dim: int = 768
     api: str = ""
+    groq_api_key: str = ""
+    groq_search_api_key: str = ""
+    groq_ingest_api_key: str = ""
+    groq_model: str = "openai/gpt-oss-120b"
+
+    @property
+    def model_name(self) -> str:
+        return os.getenv("GROQ_MODEL", self.groq_model) or "openai/gpt-oss-120b"
+
+    @property
+    def search_api_key(self) -> str:
+        return (
+            self.groq_search_api_key
+            or os.getenv("GROQ_SEARCH_API_KEY")
+            or self.api
+            or self.groq_api_key
+            or os.getenv("GROQ_API_KEY", "")
+        )
+
+    @property
+    def ingest_api_key(self) -> str:
+        return (
+            self.groq_ingest_api_key
+            or os.getenv("GROQ_INGEST_API_KEY")
+            or self.api
+            or self.groq_api_key
+            or os.getenv("GROQ_API_KEY", "")
+        )
 
 settings = Settings()
