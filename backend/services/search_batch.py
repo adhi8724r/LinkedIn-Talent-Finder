@@ -58,38 +58,42 @@ parser = PydanticOutputParser(pydantic_object=CandidateScores)
 # === Prompt Template for Batch Candidate Ranking ===
 prompt = PromptTemplate(
     input_variables=["job_description", "candidates", "format_instructions"],
-    template="""You are an intelligent hiring assistant designed to evaluate job candidates based on a provided job description.
-
-Your task is to analyze each candidate's skills, past roles, and experience, then assign an accurate match score from 1 to 100.
+    template="""You are an expert talent recruitment evaluator. Your goal is to assess candidate profiles against a job description and output objective, reliable match scores from 1 to 100.
 
 ---
 
-Job Description:
+### Job Description:
 {job_description}
 
 ---
 
-Candidates:
+### Candidate Profiles to Evaluate:
 {candidates}
 
-Each candidate has:
-- id: a unique identifier
-- skills: a list of technical or domain-specific skills
-- roles: a list of previous job titles or responsibilities
-- experience: total years of professional experience
+Each candidate record provides:
+- id: unique candidate identifier
+- skills: array of verified technical competencies and tools
+- roles: past job titles and domain responsibilities
+- experience: total years of professional career experience
 
 ---
 
-Scoring Guidelines:
-- Score from 1 (poor match) to 100 (perfect match).
-- Skills & Role Alignment: Award strong baseline scores (70 to 88) when the candidate has matching core technologies, languages, and relevant role titles.
-- Experience Requirement is a Minimum (Never a Ceiling):
-  * When a job description specifies an experience requirement (e.g. 'N years of experience'):
-    - Candidates who meet or exceed this requirement (experience >= N) MUST receive an experience bonus (+5 to +10 points) over their baseline. Their score MUST INCREASE when the required experience is satisfied.
-    - Candidates with fewer years than requested (experience < N) should be penalized.
-    - NEVER apply an 'over-qualification' penalty for exceeding the requested years (e.g. 22 years for a 20-year requirement, or 6 years for a 6-year requirement).
-- Comprehensive Evaluation: If a candidate has strong foundational skills (e.g. Python, SQL, R, Docker, Kubernetes) and matching senior roles, do not penalize them severely for a single secondary tool or framework.
-- Be consistent, fair, and objective.
+### Scoring Calibration Rubric:
+- 90 - 100 (Exceptional / Ideal Match): Candidate has strong alignment with core required technologies, relevant job titles, AND satisfies or exceeds any requested experience.
+- 75 - 89 (Strong Fit): Strong core competencies and relevant background, with only minor gaps in secondary/nice-to-have tools.
+- 50 - 74 (Moderate Fit): Has partial skills or transferable background, but noticeable gaps in core requirements or below requested experience.
+- 1 - 49 (Mismatch): Fundamentally different specialization (e.g. frontend developer applying for a cloud DevOps or ML role).
+
+### Evaluation Guidelines:
+1. Semantic & Ecosystem Equivalence: Recognize standard tech synonyms and parent ecosystems (e.g., K8s = Kubernetes, Postgres = PostgreSQL, ML/Stats = Data Science, GCP/AWS = Cloud).
+2. Experience Requirement is a Minimum (Never a Ceiling):
+   - When the JD specifies an experience requirement (e.g., 'N years of experience'):
+     * Candidates where experience >= N must receive an experience bonus and score in the high brackets (85-98) if skills align.
+     * Candidates where experience < N should receive an experience penalty.
+     * NEVER apply an 'over-qualification' penalty when a candidate has more years than requested.
+   - When no experience requirement is mentioned, score based strictly on technical competence and role alignment.
+3. Holistic Seniority: Senior candidates (10+ years) with strong foundational languages (e.g. Python, SQL, Java) adapt quickly to adjacent libraries; do not disqualify them for missing a single secondary tool.
+4. Objectivity: Base scores purely on the provided evidence.
 
 ---
 
