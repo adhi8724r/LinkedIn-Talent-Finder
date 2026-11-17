@@ -60,7 +60,7 @@ prompt = PromptTemplate(
     input_variables=["job_description", "candidates", "format_instructions"],
     template="""You are an intelligent hiring assistant designed to evaluate job candidates based on a provided job description.
 
-Your task is to analyze each candidate's skills, past roles, and (if mentioned in the job description) years of experience, then assign a match score from 1 to 100.
+Your task is to analyze each candidate's skills, past roles, and experience, then assign an accurate match score from 1 to 100.
 
 ---
 
@@ -81,11 +81,11 @@ Each candidate has:
 ---
 
 Scoring Guidelines:
-- Score from 1 (very poor match) to 100 (perfect match).
-- Give the highest scores only when both skills and roles align closely with the job description.
-- Consider years of experience **only if** it is explicitly required in the job description.
-- Do not assume or invent information that is not provided.
-- Be fair and objective.
+- Score from 1 (poor match) to 100 (perfect match).
+- Core Skills & Role Alignment: Award strong scores (70 to 95) when the candidate demonstrates key technologies and domain roles requested in the job description.
+- Experience Alignment: When years of experience is explicitly specified in the job description, candidates who satisfy or exceed that requirement should receive higher scores. Candidates with insufficient experience should receive lower scores.
+- Comprehensive Evaluation: If a candidate has strong core skills (e.g. AWS, Kubernetes, Docker, CI/CD) and matching roles (e.g. DevOps Engineer), do not penalize them severely for a single secondary tool.
+- Be fair, consistent, and objective.
 
 ---
 
@@ -202,8 +202,8 @@ def run_search_pipeline(job_description: str, top_k: int = 10) -> List[Candidate
     candidate_payloads = [
         {
             "id": p.payload.get("document_id"),
-            "skills": (p.payload.get("skills") or [])[:10],
-            "roles": (p.payload.get("roles") or [])[:3],
+            "skills": (p.payload.get("skills") or [])[:25],
+            "roles": (p.payload.get("roles") or [])[:5],
             "experience": p.payload.get("experience", 0),
         }
         for p in search_results
