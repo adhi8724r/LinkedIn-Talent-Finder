@@ -6,7 +6,7 @@ from fastapi import APIRouter, HTTPException, Depends, Request
 from fastapi.responses import JSONResponse, FileResponse
 from pydantic import BaseModel, ConfigDict
 from typing import List, Optional
-from sqlalchemy.orm import Session
+from sqlalchemy.orm import Session, load_only
 from services.search_batch import run_search_pipeline
 from db import get_db
 from models import Resume, SearchHistory, User
@@ -139,16 +139,25 @@ def search_resumes(
 
         results = run_search_pipeline(request.job_description, request.top_k)
 
-        resume_map = _fetch_resumes_map(db, [r.id for r in results])
         profiles = []
         raw_scores = []
-        for r in results:
-            profile = resume_map.get(r.id)
-            if not profile:
+        for item in results:
+            doc_id = item.get("document_id")
+            if not doc_id:
                 continue
-            score_val = round(r.score, 2)
-            raw_scores.append({"id": r.id, "score": score_val})
-            profiles.append(_to_candidate_profile(profile, score=score_val))
+            score_val = round(float(item.get("score", 0.0)), 2)
+            raw_scores.append({"id": doc_id, "score": score_val})
+            profiles.append(CandidateProfile(
+                document_id=doc_id,
+                name=clean_display_name(item.get("name")),
+                email=item.get("email") or "N/A",
+                mobile_number=item.get("mobile_number") or "N/A",
+                years_experience=float(item.get("years_experience") or 0.0),
+                skills=item.get("skills") or [],
+                prev_roles=item.get("prev_roles") or [],
+                location=item.get("location") or "Remote / Hybrid",
+                score=score_val,
+            ))
 
         # Persist to search_history
         try:
@@ -183,7 +192,20 @@ def get_search_history(
     db: Session = Depends(get_db),
 ):
     """Fetch recent search history for the authenticated user."""
-    query = db.query(SearchHistory).filter(SearchHistory.user_email == current_user.email)
+    query = (
+        db.query(SearchHistory)
+        .options(
+            load_only(
+                SearchHistory.id,
+                SearchHistory.job_title,
+                SearchHistory.job_description,
+                SearchHistory.match_count,
+                SearchHistory.created_at,
+                SearchHistory.user_email,
+            )
+        )
+        .filter(SearchHistory.user_email == current_user.email)
+    )
     searches = query.order_by(SearchHistory.created_at.desc()).limit(20).all()
     return [
         {

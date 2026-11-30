@@ -70,14 +70,27 @@ export default function AdminPortal({ onTabChange }) {
     );
   }, [recruiters, recruiterSearch]);
 
-  // 1. Fetch System Stats
-  const fetchStats = useCallback(async () => {
+  // 1. Fetch System Stats (cached in sessionStorage until upload/delete)
+  const fetchStats = useCallback(async (force = false) => {
+    if (!force) {
+      try {
+        const cached = sessionStorage.getItem("tf_admin_stats");
+        if (cached) {
+          setStats(JSON.parse(cached));
+          setLoadingStats(false);
+          return;
+        }
+      } catch {
+        // ignore invalid cache
+      }
+    }
     try {
       setLoadingStats(true);
       const res = await axios.get(`${API_BASE_URL}/admin/stats`, {
         headers: getAuthHeaders()
       });
       setStats(res.data);
+      sessionStorage.setItem("tf_admin_stats", JSON.stringify(res.data));
     } catch (err) {
       console.error("Failed to load admin stats:", err);
     } finally {
@@ -86,33 +99,58 @@ export default function AdminPortal({ onTabChange }) {
   }, []);
 
   useEffect(() => {
-    const timer = setTimeout(() => {
-      setDebouncedSearch(searchQuery.trim());
-    }, 300);
-    return () => clearTimeout(timer);
+    setPage(0);
+    setDebouncedSearch(searchQuery.trim());
   }, [searchQuery]);
 
-  // 2. Fetch Candidates
-  const fetchCandidates = useCallback(async () => {
+  // 2. Fetch full lightweight candidate directory once (cached in sessionStorage; filtered client-side)
+  const fetchCandidates = useCallback(async (force = false) => {
+    if (!force) {
+      try {
+        const cached = sessionStorage.getItem("tf_admin_candidates");
+        if (cached) {
+          const list = JSON.parse(cached);
+          setCandidates(list);
+          setTotalCandidates(list.length);
+          setLoadingCandidates(false);
+          return;
+        }
+      } catch {
+        // ignore invalid cache
+      }
+    }
     try {
       setLoadingCandidates(true);
-      const params = {
-        limit,
-        offset: page * limit,
-        ...(debouncedSearch ? { search: debouncedSearch } : {})
-      };
       const res = await axios.get(`${API_BASE_URL}/admin/candidates`, {
         headers: getAuthHeaders(),
-        params
+        params: { limit: 500, offset: 0 }
       });
-      setCandidates(res.data.candidates || []);
-      setTotalCandidates(res.data.total || 0);
+      const list = res.data.candidates || [];
+      setCandidates(list);
+      setTotalCandidates(list.length);
+      sessionStorage.setItem("tf_admin_candidates", JSON.stringify(list));
     } catch (err) {
       console.error("Failed to load candidates:", err);
     } finally {
       setLoadingCandidates(false);
     }
-  }, [page, limit, debouncedSearch]);
+  }, []);
+
+  // Pure client-side filtering & pagination over already-loaded directory
+  const filteredAdminCandidates = useMemo(() => {
+    if (!debouncedSearch) return candidates;
+    const q = debouncedSearch.toLowerCase();
+    return candidates.filter((c) =>
+      (c.name && c.name.toLowerCase().includes(q)) ||
+      (c.email && c.email.toLowerCase().includes(q)) ||
+      (c.location && c.location.toLowerCase().includes(q)) ||
+      (c.skills && c.skills.some((s) => s.toLowerCase().includes(q)))
+    );
+  }, [candidates, debouncedSearch]);
+
+  const paginatedAdminCandidates = useMemo(() => {
+    return filteredAdminCandidates.slice(page * limit, (page + 1) * limit);
+  }, [filteredAdminCandidates, page, limit]);
 
   useEffect(() => {
     fetchStats();
@@ -183,9 +221,11 @@ export default function AdminPortal({ onTabChange }) {
       });
       setUploadResult({ success: true, data: res.data });
       setSelectedFiles([]);
+      sessionStorage.removeItem("tf_admin_stats");
+      sessionStorage.removeItem("tf_admin_candidates");
       // Refresh stats & candidate table
-      fetchStats();
-      fetchCandidates();
+      fetchStats(true);
+      fetchCandidates(true);
     } catch (err) {
       console.error("Bulk upload failed:", err);
       const errMsg = err.response?.data?.detail || "Upload and ingestion failed.";
@@ -206,10 +246,15 @@ export default function AdminPortal({ onTabChange }) {
       await axios.delete(`${API_BASE_URL}/admin/candidates/${documentId}`, {
         headers: getAuthHeaders()
       });
-      // Remove from table and refresh stats
-      setCandidates((prev) => prev.filter((c) => c.document_id !== documentId));
-      setTotalCandidates((prev) => Math.max(0, prev - 1));
-      fetchStats();
+      // Remove from table, invalidate sessionStorage cache, and refresh stats
+      setCandidates((prev) => {
+        const updated = prev.filter((c) => c.document_id !== documentId);
+        sessionStorage.setItem("tf_admin_candidates", JSON.stringify(updated));
+        setTotalCandidates(updated.length);
+        return updated;
+      });
+      sessionStorage.removeItem("tf_admin_stats");
+      fetchStats(true);
     } catch (err) {
       console.error("Failed to delete candidate:", err);
       alert(err.response?.data?.detail || "Failed to delete candidate.");
@@ -549,14 +594,14 @@ export default function AdminPortal({ onTabChange }) {
                     Loading talent repository...
                   </td>
                 </tr>
-              ) : candidates.length === 0 ? (
+              ) : paginatedAdminCandidates.length === 0 ? (
                 <tr>
                   <td colSpan={6} className="p-8 text-center text-slate-400">
                     No candidate records found matching "{searchQuery}".
                   </td>
                 </tr>
               ) : (
-                candidates.map((c) => (
+                paginatedAdminCandidates.map((c) => (
                   <tr key={c.document_id} className="hover:bg-slate-50/70 transition-colors">
                     {/* Name & Avatar */}
                     <td className="p-4">

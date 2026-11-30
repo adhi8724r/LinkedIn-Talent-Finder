@@ -1,4 +1,4 @@
-import React, { useState, useCallback, useEffect } from 'react';
+import React, { useState, useCallback, useEffect, useRef } from 'react';
 import {
   FileText, Zap, Sparkles, Sliders, CheckCircle2, Loader2, ArrowRight, Clock, Trash2, RotateCcw
 } from 'lucide-react';
@@ -53,8 +53,16 @@ export default function InputPage({ onTabChange, jobDescription, setJobDescripti
   const [topk, setTopK] = useState(10);
   const [isSearching, setIsSearching] = useState(false);
   const [searchStep, setSearchStep] = useState(0);
-  const [recentSearches, setRecentSearches] = useState([]);
+  const [recentSearches, setRecentSearches] = useState(() => {
+    try {
+      const cached = sessionStorage.getItem("tf_history_cache");
+      return cached ? JSON.parse(cached) : [];
+    } catch {
+      return [];
+    }
+  });
   const [loadingHistory, setLoadingHistory] = useState(false);
+  const searchAbortRef = useRef(null);
 
   const steps = [
     "Analyzing Job Description & Key Competencies",
@@ -62,7 +70,18 @@ export default function InputPage({ onTabChange, jobDescription, setJobDescripti
     "Running LLM Semantic Candidate Scoring"
   ];
 
-  const fetchHistory = useCallback(async () => {
+  const fetchHistory = useCallback(async (force = false) => {
+    if (!force) {
+      try {
+        const cached = sessionStorage.getItem("tf_history_cache");
+        if (cached) {
+          setRecentSearches(JSON.parse(cached));
+          return;
+        }
+      } catch {
+        // ignore invalid cache
+      }
+    }
     try {
       setLoadingHistory(true);
       const token = localStorage.getItem("token");
@@ -71,6 +90,7 @@ export default function InputPage({ onTabChange, jobDescription, setJobDescripti
       });
       const data = res.data || [];
       setRecentSearches(data);
+      sessionStorage.setItem("tf_history_cache", JSON.stringify(data));
     } catch (err) {
       console.warn("Could not load search history:", err);
     } finally {
@@ -107,7 +127,11 @@ export default function InputPage({ onTabChange, jobDescription, setJobDescripti
       await axios.delete(`${API_BASE_URL}/searches/history/${searchId}`, {
         headers: token ? { Authorization: `Bearer ${token}` } : {}
       });
-      setRecentSearches((prev) => prev.filter((s) => s.id !== searchId));
+      setRecentSearches((prev) => {
+        const updated = prev.filter((s) => s.id !== searchId);
+        sessionStorage.setItem("tf_history_cache", JSON.stringify(updated));
+        return updated;
+      });
     } catch (err) {
       console.error("Failed to delete search history:", err);
     }
@@ -129,10 +153,17 @@ export default function InputPage({ onTabChange, jobDescription, setJobDescripti
 
   const handleSmartSearch = async (e) => {
     e.preventDefault();
+    if (isSearching) return;
     if (!jobDescription.trim()) {
       alert("Please enter a job description or select one of the quick templates.");
       return;
     }
+
+    if (searchAbortRef.current) {
+      searchAbortRef.current.abort();
+    }
+    const controller = new AbortController();
+    searchAbortRef.current = controller;
 
     setIsSearching(true);
     setSearchStep(0);
@@ -151,20 +182,25 @@ export default function InputPage({ onTabChange, jobDescription, setJobDescripti
       const response = await axios.post(`${API_BASE_URL}/search`, {
         job_description: jobDescription,
         top_k: topk
-      }, { headers });
+      }, { headers, signal: controller.signal });
 
       clearTimeout(stepTimer1);
       clearTimeout(stepTimer2);
       setSearchResults(response.data);
-      fetchHistory(); // refresh history list
+      sessionStorage.removeItem("tf_history_cache");
+      fetchHistory(true); // refresh history list after new search
       onTabChange('Search Results');
     } catch (err) {
+      if (axios.isCancel(err) || err.name === 'CanceledError') return;
       console.error(err);
       clearTimeout(stepTimer1);
       clearTimeout(stepTimer2);
       const errMsg = err.response?.data?.detail || "Search request failed. Ensure the backend server is running.";
       alert(errMsg);
     } finally {
+      if (searchAbortRef.current === controller) {
+        searchAbortRef.current = null;
+      }
       setIsSearching(false);
     }
   };

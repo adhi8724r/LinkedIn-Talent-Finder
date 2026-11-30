@@ -9,10 +9,12 @@ import uuid
 import zipfile
 import shutil
 import tempfile
+import threading
 from typing import List, Optional
+from cachetools import TTLCache
 from fastapi import APIRouter, HTTPException, Depends, UploadFile, File, Query
-from sqlalchemy.orm import Session
-from sqlalchemy import or_, func
+from sqlalchemy.orm import Session, load_only
+from sqlalchemy import or_, func, func
 
 sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
 
@@ -22,7 +24,7 @@ from models import Resume, SearchHistory, User
 from routes.auth import require_admin
 from routes.resumes import clean_display_name
 from ingest_resumes import extract_text, extract_candidate_info
-from services.search_batch import get_qdrant_client, get_embedder, encode_text
+from services.search_batch import get_qdrant_client, get_embedder, encode_text, clear_search_cache
 from qdrant_client.models import PointStruct, PointIdsList
 from user_cache import sync_users_cache
 
@@ -32,13 +34,23 @@ api_admin_router = APIRouter(dependencies=[Depends(require_admin)])
 RESUMES_DIR = os.path.join(os.path.dirname(os.path.dirname(os.path.abspath(__file__))), "applicants_resumes")
 os.makedirs(RESUMES_DIR, exist_ok=True)
 
+directory_cache: TTLCache = TTLCache(maxsize=1, ttl=3600)
+_directory_cache_lock = threading.Lock()
+
+def clear_directory_cache() -> None:
+    with _directory_cache_lock:
+        directory_cache.clear()
+
 
 @router.get("/stats")
 def get_admin_stats(db: Session = Depends(get_db)):
-    """Fetch system health and talent pool repository metrics."""
-    total_candidates = db.query(Resume).count()
-    total_searches = db.query(SearchHistory).count()
-    total_recruiters = db.query(User).count()
+    """Fetch system health and talent pool repository metrics using SQL aggregates."""
+    total_candidates, avg_experience = db.query(
+        func.count(Resume.id),
+        func.avg(Resume.years_experience),
+    ).one()
+    total_searches = db.query(func.count(SearchHistory.id)).scalar() or 0
+    total_recruiters = db.query(func.count(User.id)).scalar() or 0
 
     qdrant_points = 0
     qdrant_status = "healthy"
@@ -50,7 +62,8 @@ def get_admin_stats(db: Session = Depends(get_db)):
         qdrant_status = f"degraded: {str(e)[:40]}"
 
     return {
-        "total_candidates": total_candidates,
+        "total_candidates": total_candidates or 0,
+        "avg_experience": round(float(avg_experience or 0.0), 1),
         "total_searches": total_searches,
         "total_recruiters": total_recruiters,
         "qdrant_vectors": qdrant_points,
@@ -90,42 +103,70 @@ def list_registered_recruiters(db: Session = Depends(get_db)):
 @router.get("/candidates")
 def list_admin_candidates(
     search: Optional[str] = None,
-    limit: int = Query(20, ge=1, le=100),
+    limit: int = Query(100, ge=1, le=500),
     offset: int = Query(0, ge=0),
     db: Session = Depends(get_db)
 ):
-    """Paginated list of all candidate profiles in the talent pool."""
-    query = db.query(Resume)
-    if search:
-        s = f"%{search.strip()}%"
-        query = query.filter(or_(
-            Resume.name.ilike(s),
-            Resume.email.ilike(s),
-            Resume.location.ilike(s)
-        ))
+    """Cached lightweight directory of candidate profiles (excludes raw_text)."""
+    with _directory_cache_lock:
+        cached_all = directory_cache.get("all")
 
-    total = query.count()
-    candidates = query.order_by(Resume.id.desc()).offset(offset).limit(limit).all()
-
-    return {
-        "total": total,
-        "limit": limit,
-        "offset": offset,
-        "candidates": [
+    if cached_all is None:
+        rows = (
+            db.query(Resume)
+            .options(
+                load_only(
+                    Resume.id,
+                    Resume.document_id,
+                    Resume.name,
+                    Resume.email,
+                    Resume.mobile_number,
+                    Resume.years_experience,
+                    Resume.skills,
+                    Resume.prev_roles,
+                    Resume.location,
+                    Resume.filename,
+                    Resume.file_type,
+                )
+            )
+            .order_by(Resume.id.desc())
+            .all()
+        )
+        cached_all = [
             {
                 "document_id": c.document_id,
                 "name": clean_display_name(c.name),
                 "email": c.email,
                 "mobile_number": c.mobile_number,
                 "years_experience": c.years_experience or 0,
-                "skills": c.skills or [],
-                "prev_roles": c.prev_roles or [],
+                "skills": (c.skills or [])[:5],
+                "prev_roles": (c.prev_roles or [])[:3],
                 "location": c.location,
                 "filename": c.filename,
-                "file_type": c.file_type or "unknown"
+                "file_type": c.file_type or "unknown",
             }
-            for c in candidates
+            for c in rows
         ]
+        with _directory_cache_lock:
+            directory_cache["all"] = cached_all
+
+    filtered = cached_all
+    if search and search.strip():
+        q = search.strip().lower()
+        filtered = [
+            c for c in cached_all
+            if (c.get("name") and q in c["name"].lower())
+            or (c.get("email") and q in c["email"].lower())
+            or (c.get("location") and q in c["location"].lower())
+        ]
+
+    total = len(filtered)
+    sliced = filtered[offset:offset + limit]
+    return {
+        "total": total,
+        "limit": limit,
+        "offset": offset,
+        "candidates": sliced,
     }
 
 
@@ -155,9 +196,11 @@ def delete_candidate(document_id: str, db: Session = Depends(get_db)):
             except Exception as f_err:
                 print(f"⚠️ Warning: Could not remove file {file_path}: {f_err}")
 
-    # 3. Remove row from PostgreSQL
+    # 3. Remove row from PostgreSQL and invalidate caches
     db.delete(candidate)
     db.commit()
+    clear_directory_cache()
+    clear_search_cache()
 
     return {"message": f"Candidate '{candidate.name}' deleted successfully from database and vector index."}
 
@@ -228,8 +271,10 @@ def upload_resumes_batch(
         indexed_count = 0
         duplicate_count = 0
         error_list = []
+        new_candidates = []
+        qdrant_points = []
 
-        # 3. Process each resume
+        # 3. Stream-process each resume, explicitly releasing buffers and batching DB + Qdrant writes
         for fpath in files_to_process:
             fname = os.path.basename(fpath)
             ext = os.path.splitext(fname)[1].lower().lstrip(".")
@@ -242,10 +287,8 @@ def upload_resumes_batch(
 
                 info = extract_candidate_info(fname, raw_text)
 
-                # Check if candidate email already exists
                 existing = db.query(Resume).filter(Resume.email == info["email"]).first()
 
-                # Avoid overwriting another candidate's file with the same basename
                 stored_fname = fname
                 perm_path = os.path.join(RESUMES_DIR, stored_fname)
                 if os.path.exists(perm_path) and (not existing or existing.filename != stored_fname):
@@ -264,11 +307,10 @@ def upload_resumes_batch(
                     existing.skills = info["skills"]
                     existing.prev_roles = info["prev_roles"]
                     existing.years_experience = info["years_experience"]
-                    db.commit()
                     duplicate_count += 1
                 else:
                     doc_id = str(uuid.uuid4())
-                    new_candidate = Resume(
+                    new_candidates.append(Resume(
                         document_id=doc_id,
                         name=info["name"],
                         email=info["email"],
@@ -280,42 +322,54 @@ def upload_resumes_batch(
                         filename=stored_fname,
                         file_type=ext,
                         raw_text=raw_text,
-                    )
-                    db.add(new_candidate)
-                    db.commit()
+                    ))
                     indexed_count += 1
 
-                # Qdrant Vector Upsert
                 if has_embedder and qdrant:
                     try:
                         emb_text = (
-                            f"{info['name']} - Skills: {', '.join(info['skills'])}. "
+                            f"{info.get('summary', '')} "
+                            f"Skills: {', '.join(info['skills'])}. "
                             f"Roles: {', '.join(info['prev_roles'])}. "
-                            f"Experience: {info['years_experience']} years. "
-                            f"Resume: {raw_text[:1500]}"
-                        )
+                            f"Experience: {info['years_experience']} years."
+                        ).strip()
                         vector = encode_text(emb_text, is_query=False)
-                        qdrant.upsert(
-                            collection_name=settings.qdrant_collection,
-                            points=[
-                                PointStruct(
-                                    id=doc_id,
-                                    vector=vector,
-                                    payload={
-                                        "document_id": doc_id,
-                                        "skills": info["skills"],
-                                        "roles": info["prev_roles"],
-                                        "experience": info["years_experience"],
-                                        "name": info["name"]
-                                    }
-                                )
-                            ]
+                        qdrant_points.append(
+                            PointStruct(
+                                id=doc_id,
+                                vector=vector,
+                                payload={
+                                    "document_id": doc_id,
+                                    "skills": info["skills"],
+                                    "roles": info["prev_roles"],
+                                    "experience": info["years_experience"],
+                                    "name": info["name"],
+                                    "email": info["email"],
+                                    "mobile_number": info["mobile_number"],
+                                    "location": info["location"],
+                                }
+                            )
                         )
                     except Exception as ve:
-                        print(f"⚠️ Qdrant indexing failed for {fname}: {ve}")
+                        print(f"⚠️ Qdrant vector prep failed for {fname}: {ve}")
+
+                del raw_text
 
             except Exception as item_err:
                 error_list.append({"file": fname, "reason": str(item_err)})
+
+        if new_candidates:
+            db.add_all(new_candidates)
+        db.commit()
+
+        if qdrant and qdrant_points:
+            try:
+                qdrant.upsert(collection_name=settings.qdrant_collection, points=qdrant_points)
+            except Exception as qe:
+                print(f"⚠️ Batched Qdrant upsert failed: {qe}")
+
+        clear_directory_cache()
+        clear_search_cache()
 
         return {
             "message": "Bulk ingestion completed successfully.",

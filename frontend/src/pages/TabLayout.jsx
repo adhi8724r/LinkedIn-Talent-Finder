@@ -107,14 +107,32 @@ const TabLayout = () => {
   });
   const [isProfileModalOpen, setIsProfileModalOpen] = useState(false);
   const [isHistoryModalOpen, setIsHistoryModalOpen] = useState(false);
-  const [historyList, setHistoryList] = useState([]);
+  const [historyList, setHistoryList] = useState(() => {
+    try {
+      const cached = sessionStorage.getItem("tf_history_cache");
+      return cached ? JSON.parse(cached) : [];
+    } catch {
+      return [];
+    }
+  });
   const [loadingHistory, setLoadingHistory] = useState(false);
   const dropdownRef = useRef(null);
   const navigate = useNavigate();
   const { logout } = useAuth();
 
-  // Fetch search history for user
-  const fetchUserHistory = useCallback(async () => {
+  // Fetch search history for user (served from sessionStorage unless force=true)
+  const fetchUserHistory = useCallback(async (force = false) => {
+    if (!force) {
+      try {
+        const cached = sessionStorage.getItem("tf_history_cache");
+        if (cached) {
+          setHistoryList(JSON.parse(cached));
+          return;
+        }
+      } catch {
+        // ignore invalid cache
+      }
+    }
     try {
       setLoadingHistory(true);
       const token = localStorage.getItem("token");
@@ -124,6 +142,7 @@ const TabLayout = () => {
       if (res.ok) {
         const data = await res.json();
         setHistoryList(data || []);
+        sessionStorage.setItem("tf_history_cache", JSON.stringify(data || []));
       }
     } catch (err) {
       console.warn("Could not load history:", err);
@@ -167,7 +186,11 @@ const TabLayout = () => {
         headers: token ? { Authorization: `Bearer ${token}` } : {}
       });
       if (res.ok) {
-        setHistoryList((prev) => prev.filter((h) => h.id !== historyId));
+        setHistoryList((prev) => {
+          const updated = prev.filter((h) => h.id !== historyId);
+          sessionStorage.setItem("tf_history_cache", JSON.stringify(updated));
+          return updated;
+        });
       }
     } catch (err) {
       console.error("Failed to delete history item:", err);
@@ -369,10 +392,10 @@ const TabLayout = () => {
         </div>
       </header>
 
-      {/* Main Tab View Area */}
+      {/* Main Tab View Area (kept mounted via CSS hidden/block for instant tab switches) */}
       <main className="flex-1 max-w-7xl w-full mx-auto p-4 sm:p-6 lg:p-8">
         <Suspense fallback={<TabFallback />}>
-          {activeTab === 'Job Description' && (
+          <div className={activeTab === 'Job Description' ? 'block' : 'hidden'}>
             <InputPage
               activeTab={activeTab}
               onTabChange={setActiveTab}
@@ -380,15 +403,15 @@ const TabLayout = () => {
               setJobDescription={setJobDescription}
               setSearchResults={setSearchResults}
             />
-          )}
-          {activeTab === 'Search Results' && (
+          </div>
+          <div className={activeTab === 'Search Results' ? 'block' : 'hidden'}>
             <SearchResults results={searchResults} onTabChange={setActiveTab} />
-          )}
-          {activeTab === 'Dashboard' && (
+          </div>
+          <div className={activeTab === 'Dashboard' ? 'block' : 'hidden'}>
             <Dashboard results={searchResults} />
-          )}
+          </div>
         </Suspense>
-        {activeTab === 'History' && (
+        <div className={activeTab === 'History' ? 'block' : 'hidden'}>
           <div className="space-y-6 animate-in fade-in duration-300">
             {/* Header banner */}
             <div className="bg-white rounded-3xl p-6 sm:p-8 border border-slate-200/80 shadow-sm flex flex-col sm:flex-row items-start sm:items-center justify-between gap-4">
@@ -477,11 +500,13 @@ const TabLayout = () => {
               </div>
             )}
           </div>
-        )}
-        {activeTab === 'Admin Portal' && (
-          <Suspense fallback={<TabFallback />}>
-            <AdminPortal onTabChange={setActiveTab} />
-          </Suspense>
+        </div>
+        {isAdmin && (
+          <div className={activeTab === 'Admin Portal' ? 'block' : 'hidden'}>
+            <Suspense fallback={<TabFallback />}>
+              <AdminPortal onTabChange={setActiveTab} />
+            </Suspense>
+          </div>
         )}
       </main>
 

@@ -9,7 +9,14 @@ elif db_url.startswith("postgresql://"):
     db_url = db_url.replace("postgresql://", "postgresql+psycopg2://", 1)
 
 connect_args = {"connect_timeout": 5} if "postgresql" in db_url else {}
-engine = create_engine(db_url, connect_args=connect_args, pool_pre_ping=True)
+engine = create_engine(
+    db_url,
+    connect_args=connect_args,
+    pool_size=2,
+    max_overflow=3,
+    pool_pre_ping=True,
+    pool_recycle=300,
+)
 SessionLocal = sessionmaker(autocommit=False, autoflush=False, bind=engine)
 Base = declarative_base()
 

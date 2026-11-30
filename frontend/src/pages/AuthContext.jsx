@@ -17,6 +17,9 @@ export const AuthProvider = ({ children }) => {
     sessionStorage.removeItem("tf_search_results");
     sessionStorage.removeItem("tf_job_description");
     sessionStorage.removeItem("tf_active_tab");
+    sessionStorage.removeItem("tf_history_cache");
+    sessionStorage.removeItem("tf_admin_stats");
+    sessionStorage.removeItem("tf_admin_candidates");
     setToken(null);
   };
 

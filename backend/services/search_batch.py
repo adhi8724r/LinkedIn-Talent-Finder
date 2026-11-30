@@ -7,7 +7,8 @@ import threading
 import warnings
 import logging
 from concurrent.futures import ThreadPoolExecutor
-from typing import List, Dict, Tuple
+from typing import List, Dict, Any
+from cachetools import TTLCache
 from pydantic import BaseModel, Field
 from qdrant_client import QdrantClient
 from langchain_core.output_parsers import PydanticOutputParser
@@ -104,15 +105,19 @@ Return your result using this exact structure:
 """
 )
 
-# === Lazy Loaded Clients, Models, and Search Cache ===
+# === Lazy Loaded Clients, Models, and Bounded Search Cache ===
 _qdrant_client = None
 _embedder = None
 _embedder_lock = threading.Lock()
 _chain_lock = threading.Lock()
 _chain = None
-_search_cache: Dict[str, Tuple[float, List[CandidateScore]]] = {}
+search_cache: TTLCache = TTLCache(maxsize=30, ttl=3600)
 _search_cache_lock = threading.Lock()
-SEARCH_CACHE_TTL = 3600  # 1 hour
+
+def clear_search_cache() -> None:
+    """Clear bounded search cache when candidates are uploaded or deleted."""
+    with _search_cache_lock:
+        search_cache.clear()
 
 def get_qdrant_client():
     global _qdrant_client
@@ -184,20 +189,24 @@ def get_chain(force_refresh: bool = False):
                 _chain = prompt | llm | parser
     return _chain
 
-def run_search_pipeline(job_description: str, top_k: int = 10) -> List[CandidateScore]:
+def run_search_pipeline(job_description: str, top_k: int = 10) -> List[Dict[str, Any]]:
+    """
+    Search Qdrant and re-rank with Groq.
+    Returns card-ready candidate dicts hydrated directly from Qdrant payloads + Groq scores
+    so callers do not need a secondary PostgreSQL SELECT.
+    """
     # Respect the top_k requested by recruiter from frontend slider (clamped between 3 and 30)
     target_k = max(3, min(top_k, 30))
 
     # Budget JD token length to keep prompts well within Groq rate limits
     clean_jd = (job_description or "").strip()[:2000]
 
-    # Check in-memory TTL cache for instant repeat searches
+    # Check bounded TTLCache for instant repeat searches (<10ms)
     cache_key = hashlib.sha256(f"{clean_jd.lower()}::{target_k}".encode("utf-8")).hexdigest()
-    now = time.time()
     with _search_cache_lock:
-        cached = _search_cache.get(cache_key)
-        if cached and (now - cached[0]) < SEARCH_CACHE_TTL:
-            return cached[1]
+        cached = search_cache.get(cache_key)
+        if cached is not None:
+            return cached
 
     qdrant = get_qdrant_client()
     chain = get_chain()
@@ -222,14 +231,26 @@ def run_search_pipeline(job_description: str, top_k: int = 10) -> List[Candidate
             limit=target_k,
         ).points
 
-    # Map Qdrant vector scores for intelligent fallback ranking (normalized 1-100)
+    # Map Qdrant vector scores and card payloads for zero-Postgres search rendering
     vector_scores = {}
+    payload_cards = {}
     for p in search_results:
-        doc_id = p.payload.get("document_id") if p.payload else None
+        payload = p.payload or {}
+        doc_id = payload.get("document_id")
         if doc_id:
             raw_score = getattr(p, "score", 0.65) or 0.65
             scaled = int(min(98, max(45, raw_score * 100)))
             vector_scores[doc_id] = scaled
+            payload_cards[doc_id] = {
+                "document_id": doc_id,
+                "name": payload.get("name") or "Candidate",
+                "email": payload.get("email") or "N/A",
+                "mobile_number": payload.get("mobile_number") or "N/A",
+                "years_experience": float(payload.get("experience") or 0.0),
+                "skills": payload.get("skills") or [],
+                "prev_roles": payload.get("roles") or [],
+                "location": payload.get("location") or "Remote / Hybrid",
+            }
 
     # Step 2: Extract structured candidate payload for LLM evaluation (exactly target_k candidates)
     candidate_payloads = [
@@ -342,9 +363,12 @@ def run_search_pipeline(job_description: str, top_k: int = 10) -> List[Candidate
             all_ranked.append(CandidateScore(id=doc_id, score=vector_scores.get(doc_id, 55)))
             seen_ids.add(doc_id)
 
-    final_results = sorted(all_ranked, key=lambda x: x.score, reverse=True)[:target_k]
+    ranked_scores = sorted(all_ranked, key=lambda x: x.score, reverse=True)[:target_k]
+    final_results = []
+    for item in ranked_scores:
+        card = payload_cards.get(item.id)
+        if card:
+            final_results.append({**card, "score": round(float(item.score), 2)})
     with _search_cache_lock:
-        if len(_search_cache) > 100:
-            _search_cache.clear()
-        _search_cache[cache_key] = (time.time(), final_results)
+        search_cache[cache_key] = final_results
     return final_results

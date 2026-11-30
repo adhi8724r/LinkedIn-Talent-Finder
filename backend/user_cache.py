@@ -7,6 +7,7 @@ import os
 import json
 import threading
 from typing import Dict, Optional
+from cachetools import LRUCache
 from sqlalchemy.orm import Session
 from models import User
 
@@ -15,7 +16,7 @@ CACHE_DIR = os.path.join(BACKEND_DIR, "cache")
 CACHE_FILE = os.path.join(CACHE_DIR, "users_cache.json")
 
 _cache_lock = threading.Lock()
-_users_by_email: Dict[str, dict] = {}
+users_cache: LRUCache = LRUCache(maxsize=200)
 
 
 def _serialize_user(user: User) -> dict:
@@ -49,12 +50,13 @@ def _read_cache_file() -> Dict[str, dict]:
 
 
 def sync_users_cache(db: Session) -> Dict[str, dict]:
-    """Load all rows from PostgreSQL `users` table into memory and write cache/users_cache.json."""
+    """Load all rows from PostgreSQL `users` table into bounded LRUCache and write cache/users_cache.json."""
     users = db.query(User).order_by(User.id.asc()).all()
     snapshot = {u.email.lower(): _serialize_user(u) for u in users if u.email}
     with _cache_lock:
-        _users_by_email.clear()
-        _users_by_email.update(snapshot)
+        users_cache.clear()
+        for k, v in snapshot.items():
+            users_cache[k] = v
         _write_cache_file(snapshot)
     return snapshot
 
@@ -66,14 +68,15 @@ def get_cached_user_by_email(email: str, db: Optional[Session] = None) -> Option
     key = email.strip().lower()
 
     with _cache_lock:
-        if key in _users_by_email:
-            return dict(_users_by_email[key])
-        if not _users_by_email:
+        if key in users_cache:
+            return dict(users_cache[key])
+        if len(users_cache) == 0:
             file_data = _read_cache_file()
             if file_data:
-                _users_by_email.update(file_data)
-                if key in _users_by_email:
-                    return dict(_users_by_email[key])
+                for k, v in file_data.items():
+                    users_cache[k] = v
+                if key in users_cache:
+                    return dict(users_cache[key])
 
     if db is not None:
         snapshot = sync_users_cache(db)
