@@ -85,12 +85,9 @@ export default function Dashboard({ results = [] }) {
             <h1 className="text-2xl font-extrabold text-slate-900 tracking-tight">
               Talent Pool Analytics & Insights
             </h1>
-            <span className="inline-flex items-center px-2.5 py-0.5 rounded-full text-xs font-bold bg-purple-100 text-purple-700 border border-purple-200">
-              ⚡ Llama 3.3 Analytics
-            </span>
           </div>
           <p className="text-xs text-slate-500 mt-1">
-            Comparative evaluation of the top {results.length} shortlisted candidates scored via Meta Llama 3.3
+            Comparative evaluation of the top {results.length} shortlisted candidates scored via AI semantic evaluation
           </p>
         </div>
       </div>

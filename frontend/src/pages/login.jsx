@@ -65,6 +65,14 @@ const LoginRegisterPage = ({ initialSignUp = false }) => {
   if (res.data.role) {
     localStorage.setItem("role", res.data.role);
   }
+  if (res.data.email || res.data.name) {
+    localStorage.setItem("tf_user_profile", JSON.stringify({
+      name: res.data.name,
+      email: res.data.email || data.email,
+      role: res.data.role || "recruiter",
+      organization: res.data.organization || "Independent",
+    }));
+  }
 
   login(token);
   navigate("/app");

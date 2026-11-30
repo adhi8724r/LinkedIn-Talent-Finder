@@ -12,11 +12,12 @@ warnings.filterwarnings("ignore", message=".*_target_device.*")
 from fastapi import FastAPI
 from fastapi.middleware.cors import CORSMiddleware
 from fastapi.middleware.gzip import GZipMiddleware
-from db import Base, engine
+from db import Base, engine, SessionLocal
 from utils.qdrant_client import setup_qdrant
 from routes import resumes, admin
-from routes.auth import router as auth_router
+from routes.auth import router as auth_router, users_router
 from services.search_batch import get_embedder
+from user_cache import sync_users_cache
 
 def prewarm_models():
     """Pre-load embedding model in background to avoid search cold-starts."""
@@ -34,6 +35,12 @@ async def lifespan(app: FastAPI):
     try:
         Base.metadata.create_all(bind=engine)
         print("✅ PostgreSQL tables are set up.")
+        db = SessionLocal()
+        try:
+            cached = sync_users_cache(db)
+            print(f"✅ Loaded {len(cached)} users into in-memory & JSON cache.")
+        finally:
+            db.close()
     except Exception as e:
         print(f"⚠️ Warning: PostgreSQL setup skipped on startup: {e}")
 
@@ -75,5 +82,7 @@ def health_check():
     return {"status": "ok"}
 
 app.include_router(auth_router, prefix="/auth")
+app.include_router(users_router)
 app.include_router(resumes.router)
 app.include_router(admin.router, prefix="/admin")
+app.include_router(admin.api_admin_router, prefix="/api/admin")

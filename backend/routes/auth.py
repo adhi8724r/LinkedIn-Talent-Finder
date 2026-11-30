@@ -4,11 +4,13 @@ from schemas import LoginRequest, SignUpRequest
 from utils.jwt import create_access_token, verify_token
 from models import User
 from db import get_db
+from user_cache import sync_users_cache, get_cached_user_by_email
 import bcrypt
 
 router = APIRouter()
+users_router = APIRouter()
 
-def get_current_user_model(request: Request, db: Session = Depends(get_db)) -> User:
+def _extract_token_payload(request: Request) -> dict:
     auth_header = request.headers.get("Authorization")
     token = None
     if auth_header and auth_header.startswith("Bearer "):
@@ -22,11 +24,21 @@ def get_current_user_model(request: Request, db: Session = Depends(get_db)) -> U
     payload = verify_token(token)
     if not payload or "email" not in payload:
         raise HTTPException(status_code=401, detail="Invalid token")
+    return payload
 
+def get_current_user_model(request: Request, db: Session = Depends(get_db)) -> User:
+    payload = _extract_token_payload(request)
     user = db.query(User).filter(User.email == payload["email"]).first()
     if not user:
         raise HTTPException(status_code=404, detail="User not found")
     return user
+
+def get_current_user_cached(request: Request, db: Session = Depends(get_db)) -> dict:
+    payload = _extract_token_payload(request)
+    cached = get_cached_user_by_email(payload["email"], db=db)
+    if not cached:
+        raise HTTPException(status_code=404, detail="User not found")
+    return cached
 
 def require_admin(user: User = Depends(get_current_user_model)) -> User:
     role = getattr(user, "role", "recruiter")
@@ -57,6 +69,7 @@ def signup(state: SignUpRequest, db: Session = Depends(get_db)):
     db.add(new_user)
     db.commit()
     db.refresh(new_user)
+    sync_users_cache(db)
 
     token = create_access_token({"email": state.email, "role": role})
     return {
@@ -64,6 +77,7 @@ def signup(state: SignUpRequest, db: Session = Depends(get_db)):
         "token": token,
         "role": role,
         "name": new_user.name,
+        "email": new_user.email,
         "organization": new_user.organization
     }
 
@@ -76,19 +90,18 @@ def login(state: LoginRequest, db: Session = Depends(get_db)):
 
     user_role = getattr(user, "role", "recruiter") or "recruiter"
     token = create_access_token({"email": state.email, "role": user_role})
-    return {"message": "Login successful", "token": token, "role": user_role, "name": user.name}
-
-@router.get("/me")
-def get_current_user(request: Request, db: Session = Depends(get_db)):
-    user = get_current_user_model(request, db)
-    user_role = getattr(user, "role", "recruiter") or "recruiter"
     return {
-        "id": user.id,
+        "message": "Login successful",
+        "token": token,
+        "role": user_role,
         "name": user.name,
         "email": user.email,
-        "number": user.number,
         "organization": getattr(user, "organization", "Independent") or "Independent",
-        "role": user_role
     }
+
+@router.get("/me")
+@users_router.get("/api/users/me")
+def get_current_user(request: Request, db: Session = Depends(get_db)):
+    return get_current_user_cached(request, db)
 
 

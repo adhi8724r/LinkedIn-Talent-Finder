@@ -51,7 +51,7 @@ const TabButton = ({ tab, isActive, onClick, badge }) => {
   return (
     <button
       onClick={() => onClick(tab.name)}
-      className={`relative py-3.5 px-5 rounded-xl font-semibold text-sm flex items-center space-x-2.5 transition-all duration-200 border-2 ${
+      className={`relative px-3.5 py-2 rounded-xl font-semibold text-sm whitespace-nowrap flex items-center space-x-2 transition-all duration-200 border-2 ${
         isActive
           ? getTabStyles(tab.color)
           : 'border-transparent text-gray-600 hover:text-gray-900 hover:bg-white/60'
@@ -97,7 +97,14 @@ const TabLayout = () => {
   });
 
   const [dropdownOpen, setDropdownOpen] = useState(false);
-  const [user, setUser] = useState(null);
+  const [user, setUser] = useState(() => {
+    try {
+      const cached = localStorage.getItem("tf_user_profile");
+      return cached ? JSON.parse(cached) : null;
+    } catch {
+      return null;
+    }
+  });
   const [isProfileModalOpen, setIsProfileModalOpen] = useState(false);
   const [isHistoryModalOpen, setIsHistoryModalOpen] = useState(false);
   const [historyList, setHistoryList] = useState([]);
@@ -199,14 +206,28 @@ const TabLayout = () => {
     return list;
   }, [isAdmin]);
 
-  // Fetch logged-in user
+  // Fetch logged-in user (use localStorage cache when available to avoid per-tab API calls)
   useEffect(() => {
     const fetchUser = async () => {
       const token = localStorage.getItem("token");
       if (!token) return;
 
       try {
-        const res = await fetch(`${API_BASE_URL}/auth/me`, {
+        const cached = localStorage.getItem("tf_user_profile");
+        if (cached) {
+          const parsed = JSON.parse(cached);
+          if (parsed?.email) {
+            setUser(parsed);
+            if (parsed.role) localStorage.setItem("role", parsed.role);
+            return;
+          }
+        }
+      } catch {
+        // ignore invalid JSON in cache
+      }
+
+      try {
+        const res = await fetch(`${API_BASE_URL}/api/users/me`, {
           headers: {
             Authorization: `Bearer ${token}`,
           },
@@ -215,6 +236,7 @@ const TabLayout = () => {
         if (res.ok) {
           const data = await res.json();
           setUser(data);
+          localStorage.setItem("tf_user_profile", JSON.stringify(data));
           if (data.role) {
             localStorage.setItem("role", data.role);
           }
@@ -251,26 +273,23 @@ const TabLayout = () => {
           <div className="flex items-center justify-between h-16">
             
             {/* Brand Logo & Name */}
-            <div className="flex items-center space-x-3 cursor-pointer" onClick={() => navigate("/")}>
-              <div className="w-10 h-10 rounded-xl bg-gradient-to-tr from-blue-600 via-indigo-600 to-purple-600 flex items-center justify-center text-white shadow-md shadow-blue-500/20">
+            <div className="flex items-center space-x-3 cursor-pointer shrink-0 whitespace-nowrap" onClick={() => navigate("/")}>
+              <div className="w-10 h-10 rounded-xl bg-gradient-to-tr from-blue-600 via-indigo-600 to-purple-600 flex items-center justify-center text-white shadow-md shadow-blue-500/20 shrink-0">
                 <Briefcase className="w-5 h-5" />
               </div>
-              <div>
+              <div className="whitespace-nowrap">
                 <div className="flex items-center space-x-1.5">
                   <span className="font-extrabold text-slate-900 text-lg tracking-tight">TalentFinder</span>
                   <span className="inline-flex items-center px-1.5 py-0.5 rounded text-[10px] font-bold bg-blue-100 text-blue-700 tracking-wide uppercase">
                     AI
                   </span>
-                  <span className="inline-flex items-center px-2 py-0.5 rounded-full text-[10px] font-bold bg-purple-100 text-purple-700 border border-purple-200 tracking-wide">
-                    Llama 3.3
-                  </span>
                 </div>
-                <p className="text-[11px] text-slate-500 font-medium">LinkedIn Sourcing & Matching • Powered by Llama 3.3</p>
+                <p className="text-[11px] text-slate-500 font-medium">LinkedIn Sourcing & Matching</p>
               </div>
             </div>
 
             {/* Navigation Tabs */}
-            <nav className="flex items-center space-x-1 bg-slate-100/70 p-1.5 rounded-2xl border border-slate-200/60">
+            <nav className="flex items-center space-x-1 bg-slate-100/70 p-1 rounded-2xl border border-slate-200/60 overflow-x-auto">
               {tabs.map((tab) => (
                 <TabButton
                   key={tab.name}
@@ -283,15 +302,15 @@ const TabLayout = () => {
             </nav>
 
             {/* User Profile / Auth State */}
-            <div className="relative" ref={dropdownRef}>
+            <div className="relative shrink-0" ref={dropdownRef}>
               <button
                 onClick={() => setDropdownOpen(!dropdownOpen)}
-                className="flex items-center space-x-2.5 p-1.5 pr-3 rounded-full hover:bg-slate-100 transition-colors border border-slate-200"
+                className="flex items-center space-x-2.5 p-1.5 pr-3 rounded-full hover:bg-slate-100 transition-colors border border-slate-200 whitespace-nowrap"
               >
-                <div className="w-8 h-8 rounded-full bg-gradient-to-tr from-blue-500 to-purple-600 flex items-center justify-center text-white font-bold text-xs shadow-sm">
+                <div className="w-8 h-8 rounded-full bg-gradient-to-tr from-blue-500 to-purple-600 flex items-center justify-center text-white font-bold text-xs shadow-sm shrink-0">
                   {user?.name ? user.name[0].toUpperCase() : <User className="w-4 h-4" />}
                 </div>
-                <div className="text-left hidden sm:block">
+                <div className="text-left hidden sm:block whitespace-nowrap">
                   <p className="text-xs font-semibold text-slate-800 leading-tight">
                     {user?.name || "Recruiter"}
                   </p>

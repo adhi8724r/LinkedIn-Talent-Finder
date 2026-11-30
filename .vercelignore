@@ -1,0 +1,9 @@
+backend/venv
+backend/myenv
+backend/applicants_resumes
+backend/applicants_resumes_originals
+backend/__pycache__
+frontend/node_modules
+frontend/dist
+frontend/build
+.git

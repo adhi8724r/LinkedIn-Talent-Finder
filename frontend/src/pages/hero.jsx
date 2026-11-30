@@ -166,7 +166,7 @@ export default function Hero() {
                 variants={itemVariants}
                 className="inline-block mb-6 px-6 py-2 rounded-xl text-sm font-semibold bg-white text-purple-700 shadow-md border border-purple-100"
               >
-                ⚡ Powered by Meta Llama 3.3 70B
+                ⚡ AI-Powered Semantic Talent Sourcing
               </motion.div>
               <motion.h1
                 variants={itemVariants}
@@ -181,7 +181,7 @@ export default function Hero() {
                 variants={itemVariants}
                 className="text-lg text-gray-700 max-w-xl mb-10"
               >
-                Let Llama 3.3 do the heavy lifting in your hiring process. Deep semantic evaluation, objective candidate fit scoring, and instant sourcing.
+                Let AI do the heavy lifting in your hiring process. Deep semantic evaluation, objective candidate fit scoring, and instant sourcing.
               </motion.p>
               <motion.div
                 variants={itemVariants}

@@ -24,8 +24,10 @@ from routes.resumes import clean_display_name
 from ingest_resumes import extract_text, extract_candidate_info
 from services.search_batch import get_qdrant_client, get_embedder, encode_text
 from qdrant_client.models import PointStruct, PointIdsList
+from user_cache import sync_users_cache
 
 router = APIRouter(dependencies=[Depends(require_admin)])
+api_admin_router = APIRouter(dependencies=[Depends(require_admin)])
 
 RESUMES_DIR = os.path.join(os.path.dirname(os.path.dirname(os.path.abspath(__file__))), "applicants_resumes")
 os.makedirs(RESUMES_DIR, exist_ok=True)
@@ -325,4 +327,12 @@ def upload_resumes_batch(
 
     finally:
         shutil.rmtree(temp_dir, ignore_errors=True)
+
+
+@router.post("/refresh-users-cache")
+@api_admin_router.post("/refresh-users-cache")
+def refresh_users_cache(db: Session = Depends(get_db)):
+    """Manually reload all users from PostgreSQL into the in-memory and JSON cache."""
+    snapshot = sync_users_cache(db)
+    return {"message": "Users cache refreshed successfully.", "cached_users": len(snapshot)}
 

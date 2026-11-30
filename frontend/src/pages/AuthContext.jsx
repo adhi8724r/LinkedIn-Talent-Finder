@@ -13,6 +13,7 @@ export const AuthProvider = ({ children }) => {
   const logout = () => {
     localStorage.removeItem("token");
     localStorage.removeItem("role");
+    localStorage.removeItem("tf_user_profile");
     sessionStorage.removeItem("tf_search_results");
     sessionStorage.removeItem("tf_job_description");
     sessionStorage.removeItem("tf_active_tab");
