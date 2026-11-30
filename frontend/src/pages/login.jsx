@@ -3,15 +3,12 @@ import { motion } from "framer-motion";
 import axios from 'axios';
 import { useNavigate, useLocation, Navigate } from 'react-router-dom';
 import { useAuth } from './AuthContext';
+import { API_BASE_URL } from '../config';
 
 const LoginRegisterPage = ({ initialSignUp = false }) => {
   const navigate = useNavigate();
   const location = useLocation();
   const { login, isAuthenticated } = useAuth(); // from AuthContext
-
-  if (isAuthenticated) {
-    return <Navigate to="/app" replace />;
-  }
 
   const checkIsSignUp = useCallback(() => {
     if (location.pathname === '/signup') return true;
@@ -55,18 +52,15 @@ const LoginRegisterPage = ({ initialSignUp = false }) => {
 
     /* Choose endpoint */
     const url = isSignUpActive
-      ? 'http://localhost:8000/auth/signup'
-      : 'http://localhost:8000/auth/login';
+      ? `${API_BASE_URL}/auth/signup`
+      : `${API_BASE_URL}/auth/login`;
 
    try {
-  console.log("🔄 Sending login/signup request to:", url);
   const res = await axios.post(url, data);
-  console.log("✅ Received response:", res.data);
 
   const token = res.data.token;
-  if (!token) throw new Error("❌ No token returned from backend");
+  if (!token) throw new Error("No token returned from backend");
 
-  console.log("🔐 Saving token:", token);
   localStorage.setItem("token", token);
   if (res.data.role) {
     localStorage.setItem("role", res.data.role);
@@ -85,6 +79,10 @@ const LoginRegisterPage = ({ initialSignUp = false }) => {
 
   };
 
+
+  if (isAuthenticated) {
+    return <Navigate to="/app" replace />;
+  }
 
   return (
     <div className="flex flex-col justify-center items-center h-screen bg-[#f6f5f7] font-sans relative overflow-hidden">
@@ -123,10 +121,6 @@ const LoginRegisterPage = ({ initialSignUp = false }) => {
             <input name="email" className="bg-gray-100 border border-gray-200 p-2.5 my-1 w-full rounded-lg text-xs focus:ring-1 focus:ring-red-400 focus:outline-none" type="email" placeholder="Work Email" required />
             <input name="number" className="bg-gray-100 border border-gray-200 p-2.5 my-1 w-full rounded-lg text-xs focus:ring-1 focus:ring-red-400 focus:outline-none" type="tel" placeholder="Mobile Number" required />
             <input name="password" className="bg-gray-100 border border-gray-200 p-2.5 my-1 w-full rounded-lg text-xs focus:ring-1 focus:ring-red-400 focus:outline-none" type="password" placeholder="Password" required />
-            <select name="role" className="bg-gray-100 border border-gray-200 p-2.5 my-1 w-full rounded-lg text-xs font-semibold text-gray-700 focus:outline-none">
-              <option value="recruiter">Role: Recruiter (HR Talent Sourcing)</option>
-              <option value="admin">Role: Admin (Talent Pool & Ingestion)</option>
-            </select>
             <button type="submit" className="mt-3 rounded-full border border-[#FF4B2B] bg-[#FF4B2B] text-white text-xs font-bold py-2.5 px-10 uppercase tracking-wider transition-transform duration-75 ease-in active:scale-95 shadow-md">
               Sign Up
             </button>

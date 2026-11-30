@@ -3,6 +3,7 @@ import {
   FileText, Zap, Sparkles, Sliders, CheckCircle2, Loader2, ArrowRight, Clock, Trash2, RotateCcw
 } from 'lucide-react';
 import axios from 'axios';
+import { API_BASE_URL } from '../config';
 
 // Time formatting helper
 const formatTimeAgo = (dateStr) => {
@@ -65,10 +66,11 @@ export default function InputPage({ onTabChange, jobDescription, setJobDescripti
     try {
       setLoadingHistory(true);
       const token = localStorage.getItem("token");
-      const res = await axios.get("http://localhost:8000/searches/history", {
+      const res = await axios.get(`${API_BASE_URL}/searches/history`, {
         headers: token ? { Authorization: `Bearer ${token}` } : {}
       });
-      setRecentSearches(res.data || []);
+      const data = res.data || [];
+      setRecentSearches(data);
     } catch (err) {
       console.warn("Could not load search history:", err);
     } finally {
@@ -83,7 +85,10 @@ export default function InputPage({ onTabChange, jobDescription, setJobDescripti
   const handleLoadSavedSearch = async (searchItem) => {
     try {
       setIsSearching(true);
-      const res = await axios.get(`http://localhost:8000/searches/history/${searchItem.id}`);
+      const token = localStorage.getItem("token");
+      const res = await axios.get(`${API_BASE_URL}/searches/history/${searchItem.id}`, {
+        headers: token ? { Authorization: `Bearer ${token}` } : {}
+      });
       setJobDescription(res.data.job_description || searchItem.job_description);
       setSearchResults(res.data.results || []);
       onTabChange('Search Results');
@@ -98,7 +103,10 @@ export default function InputPage({ onTabChange, jobDescription, setJobDescripti
   const handleDeleteSavedSearch = async (e, searchId) => {
     e.stopPropagation();
     try {
-      await axios.delete(`http://localhost:8000/searches/history/${searchId}`);
+      const token = localStorage.getItem("token");
+      await axios.delete(`${API_BASE_URL}/searches/history/${searchId}`, {
+        headers: token ? { Authorization: `Bearer ${token}` } : {}
+      });
       setRecentSearches((prev) => prev.filter((s) => s.id !== searchId));
     } catch (err) {
       console.error("Failed to delete search history:", err);
@@ -140,7 +148,7 @@ export default function InputPage({ onTabChange, jobDescription, setJobDescripti
         ...(token ? { Authorization: `Bearer ${token}` } : {})
       };
 
-      const response = await axios.post("http://localhost:8000/search", {
+      const response = await axios.post(`${API_BASE_URL}/search`, {
         job_description: jobDescription,
         top_k: topk
       }, { headers });

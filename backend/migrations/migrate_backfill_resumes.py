@@ -8,7 +8,7 @@ import sys
 import re
 from sqlalchemy import text
 
-sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
+sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
 
 from db import engine, SessionLocal
 from models import Resume
@@ -55,7 +55,7 @@ def migrate_and_backfill():
                         f"Location: {c.location or 'Not specified'}\n"
                         f"Experience: {c.years_experience or 0} years\n\n"
                         f"Skills:\n" + "\n".join(f"- {s}" for s in (c.skills or [])) + "\n\n"
-                        f"Past Roles:\n" + "\n".join(f"- {r}" for s in (c.prev_roles or []))
+                        f"Past Roles:\n" + "\n".join(f"- {r}" for r in (c.prev_roles or []))
                     ).replace("\x00", "")
                     c.raw_text = fallback_text
                     c.file_type = "text"

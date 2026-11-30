@@ -1,4 +1,4 @@
-import React, { useState, useMemo, useEffect } from 'react';
+import React, { useState, useMemo, useEffect, useRef } from 'react';
 import {
   User, Mail, Phone, MapPin, Briefcase, Search, Download, 
   ExternalLink, ChevronLeft, ChevronRight, X, Copy, Check, FileText, Eye, Loader2
@@ -6,6 +6,7 @@ import {
 import { useNavigate } from 'react-router-dom';
 import axios from 'axios';
 import { formatDisplayName } from '../utils/formatters';
+import { API_BASE_URL } from '../config';
 
 export default function SearchResults({ results = [], onTabChange }) {
   const navigate = useNavigate();
@@ -14,6 +15,7 @@ export default function SearchResults({ results = [], onTabChange }) {
   const [docViewMode, setDocViewMode] = useState("document"); // "document" | "text"
   const [resumeData, setResumeData] = useState(null);
   const [loadingResume, setLoadingResume] = useState(false);
+  const resumeCacheRef = useRef({});
   const [searchQuery, setSearchQuery] = useState("");
   const [minScore, setMinScore] = useState(0);
   const [experienceFilter, setExperienceFilter] = useState("all");
@@ -26,7 +28,7 @@ export default function SearchResults({ results = [], onTabChange }) {
     setCurrentPage(1);
   }, [results, minScore, searchQuery, experienceFilter]);
 
-  // Fetch resume preview when modal opens or candidate changes
+  // Fetch resume preview lazily only when the Resume tab is opened, with per-session caching
   useEffect(() => {
     if (!selectedCandidate) {
       setResumeData(null);
@@ -34,20 +36,38 @@ export default function SearchResults({ results = [], onTabChange }) {
       return;
     }
 
+    const docId = selectedCandidate.document_id;
+    const cached = resumeCacheRef.current[docId];
+    if (cached) {
+      setResumeData(cached);
+      return;
+    }
+
+    if (modalTab !== "resume") {
+      setResumeData(null);
+      return;
+    }
+
+    let cancelled = false;
     const fetchResume = async () => {
       setLoadingResume(true);
       try {
-        const res = await axios.get(`http://localhost:8000/resume/${selectedCandidate.document_id}/preview`);
-        setResumeData(res.data);
+        const token = localStorage.getItem("token");
+        const res = await axios.get(`${API_BASE_URL}/resume/${docId}/preview`, {
+          headers: token ? { Authorization: `Bearer ${token}` } : {}
+        });
+        resumeCacheRef.current[docId] = res.data;
+        if (!cancelled) setResumeData(res.data);
       } catch (err) {
         console.error("Failed to load resume preview:", err);
       } finally {
-        setLoadingResume(false);
+        if (!cancelled) setLoadingResume(false);
       }
     };
 
     fetchResume();
-  }, [selectedCandidate]);
+    return () => { cancelled = true; };
+  }, [selectedCandidate, modalTab]);
 
   // Filter candidates in memory
   const filteredCandidates = useMemo(() => {
@@ -594,14 +614,16 @@ export default function SearchResults({ results = [], onTabChange }) {
                             </button>
                           )}
 
-                          <a
-                            href={`http://localhost:8000/resume/${selectedCandidate.document_id}/download`}
-                            download
-                            className="px-3.5 py-1.5 rounded-xl bg-blue-600 hover:bg-blue-700 text-white text-xs font-bold flex items-center space-x-1.5 transition-colors shadow-sm"
-                          >
-                            <Download className="w-3.5 h-3.5" />
-                            <span>Download {resumeData?.file_type?.toUpperCase() || 'File'}</span>
-                          </a>
+                          {resumeData?.has_file && (
+                            <a
+                              href={`${API_BASE_URL}/resume/${selectedCandidate.document_id}/download?token=${encodeURIComponent(localStorage.getItem("token") || "")}`}
+                              download
+                              className="px-3.5 py-1.5 rounded-xl bg-blue-600 hover:bg-blue-700 text-white text-xs font-bold flex items-center space-x-1.5 transition-colors shadow-sm"
+                            >
+                              <Download className="w-3.5 h-3.5" />
+                              <span>Download {resumeData?.file_type?.toUpperCase() || 'File'}</span>
+                            </a>
+                          )}
                         </div>
                       </div>
 
@@ -609,7 +631,7 @@ export default function SearchResults({ results = [], onTabChange }) {
                       {resumeData?.file_type === 'pdf' && docViewMode === "document" ? (
                         <div className="w-full h-[58vh] rounded-2xl overflow-hidden border border-slate-200 shadow-sm bg-slate-100">
                           <iframe
-                            src={`http://localhost:8000/resume/${selectedCandidate.document_id}/raw#toolbar=1`}
+                            src={`${API_BASE_URL}/resume/${selectedCandidate.document_id}/raw?token=${encodeURIComponent(localStorage.getItem("token") || "")}#toolbar=1`}
                             className="w-full h-full border-none"
                             title="Candidate Resume PDF"
                           />

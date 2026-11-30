@@ -6,6 +6,7 @@ import {
 } from "lucide-react";
 import axios from "axios";
 import { formatDisplayName } from "../utils/formatters";
+import { API_BASE_URL } from "../config";
 
 export default function AdminPortal({ onTabChange }) {
   const [stats, setStats] = useState(null);
@@ -15,6 +16,7 @@ export default function AdminPortal({ onTabChange }) {
   const [candidates, setCandidates] = useState([]);
   const [totalCandidates, setTotalCandidates] = useState(0);
   const [searchQuery, setSearchQuery] = useState("");
+  const [debouncedSearch, setDebouncedSearch] = useState("");
   const [page, setPage] = useState(0);
   const [limit] = useState(15);
   const [loadingCandidates, setLoadingCandidates] = useState(true);
@@ -45,7 +47,7 @@ export default function AdminPortal({ onTabChange }) {
   const fetchRecruiters = useCallback(async () => {
     try {
       setLoadingRecruiters(true);
-      const res = await axios.get("http://localhost:8000/admin/recruiters", {
+      const res = await axios.get(`${API_BASE_URL}/admin/recruiters`, {
         headers: getAuthHeaders()
       });
       setRecruiters(res.data || []);
@@ -72,7 +74,7 @@ export default function AdminPortal({ onTabChange }) {
   const fetchStats = useCallback(async () => {
     try {
       setLoadingStats(true);
-      const res = await axios.get("http://localhost:8000/admin/stats", {
+      const res = await axios.get(`${API_BASE_URL}/admin/stats`, {
         headers: getAuthHeaders()
       });
       setStats(res.data);
@@ -83,6 +85,13 @@ export default function AdminPortal({ onTabChange }) {
     }
   }, []);
 
+  useEffect(() => {
+    const timer = setTimeout(() => {
+      setDebouncedSearch(searchQuery.trim());
+    }, 300);
+    return () => clearTimeout(timer);
+  }, [searchQuery]);
+
   // 2. Fetch Candidates
   const fetchCandidates = useCallback(async () => {
     try {
@@ -90,9 +99,9 @@ export default function AdminPortal({ onTabChange }) {
       const params = {
         limit,
         offset: page * limit,
-        ...(searchQuery.trim() ? { search: searchQuery.trim() } : {})
+        ...(debouncedSearch ? { search: debouncedSearch } : {})
       };
-      const res = await axios.get("http://localhost:8000/admin/candidates", {
+      const res = await axios.get(`${API_BASE_URL}/admin/candidates`, {
         headers: getAuthHeaders(),
         params
       });
@@ -103,12 +112,11 @@ export default function AdminPortal({ onTabChange }) {
     } finally {
       setLoadingCandidates(false);
     }
-  }, [page, limit, searchQuery]);
+  }, [page, limit, debouncedSearch]);
 
   useEffect(() => {
     fetchStats();
-    fetchRecruiters();
-  }, [fetchStats, fetchRecruiters]);
+  }, [fetchStats]);
 
   useEffect(() => {
     fetchCandidates();
@@ -167,7 +175,7 @@ export default function AdminPortal({ onTabChange }) {
     });
 
     try {
-      const res = await axios.post("http://localhost:8000/admin/upload-resumes", formData, {
+      const res = await axios.post(`${API_BASE_URL}/admin/upload-resumes`, formData, {
         headers: {
           ...getAuthHeaders(),
           "Content-Type": "multipart/form-data"
@@ -195,7 +203,7 @@ export default function AdminPortal({ onTabChange }) {
 
     try {
       setDeletingId(documentId);
-      await axios.delete(`http://localhost:8000/admin/candidates/${documentId}`, {
+      await axios.delete(`${API_BASE_URL}/admin/candidates/${documentId}`, {
         headers: getAuthHeaders()
       });
       // Remove from table and refresh stats
@@ -277,7 +285,7 @@ export default function AdminPortal({ onTabChange }) {
             <p className="text-2xl font-black text-slate-900 mt-1">
               {loadingStats ? "..." : stats?.qdrant_vectors ?? 0}
             </p>
-            <p className="text-[11px] text-slate-500 mt-0.5">768-Dim Embeddings</p>
+            <p className="text-[11px] text-slate-500 mt-0.5">384-Dim Embeddings</p>
           </div>
           <div className="w-12 h-12 rounded-xl bg-indigo-50 text-indigo-600 flex items-center justify-center">
             <HardDrive className="w-6 h-6" />

@@ -5,6 +5,7 @@ import {
   ArrowLeft, Mail, Phone, MapPin, Briefcase, Award, Check, Copy, User, Calendar, FileText, Download, Loader2
 } from "lucide-react";
 import { formatDisplayName } from "../utils/formatters";
+import { API_BASE_URL } from "../config";
 
 const ProfilePage = () => {
   const { id } = useParams();
@@ -20,9 +21,11 @@ const ProfilePage = () => {
     const fetchProfileAndResume = async () => {
       try {
         setLoading(true);
+        const token = localStorage.getItem("token");
+        const headers = token ? { Authorization: `Bearer ${token}` } : {};
         const [profileRes, resumeRes] = await Promise.all([
-          axios.get(`http://localhost:8000/profile/${id}`),
-          axios.get(`http://localhost:8000/resume/${id}/preview`).catch(() => null)
+          axios.get(`${API_BASE_URL}/profile/${id}`, { headers }),
+          axios.get(`${API_BASE_URL}/resume/${id}/preview`, { headers }).catch(() => null)
         ]);
         setProfile(profileRes.data);
         if (resumeRes) setResumeData(resumeRes.data);
@@ -110,7 +113,7 @@ const ProfilePage = () => {
 
               {resumeData?.has_file && (
                 <a
-                  href={`http://localhost:8000/resume/${profile.document_id}/download`}
+                  href={`${API_BASE_URL}/resume/${profile.document_id}/download?token=${encodeURIComponent(localStorage.getItem("token") || "")}`}
                   download
                   className="px-4 py-2 rounded-2xl bg-blue-600 hover:bg-blue-700 text-white font-bold text-xs flex items-center space-x-1.5 shadow-sm transition-colors"
                 >
@@ -231,14 +234,16 @@ const ProfilePage = () => {
                   </button>
                 )}
 
-                <a
-                  href={`http://localhost:8000/resume/${id}/download`}
-                  download
-                  className="px-3.5 py-1.5 rounded-xl bg-blue-600 hover:bg-blue-700 text-white text-xs font-bold flex items-center space-x-1.5 transition-colors shadow-sm"
-                >
-                  <Download className="w-3.5 h-3.5" />
-                  <span>Download {resumeData?.file_type?.toUpperCase() || 'File'}</span>
-                </a>
+                {resumeData?.has_file && (
+                  <a
+                    href={`${API_BASE_URL}/resume/${id}/download?token=${encodeURIComponent(localStorage.getItem("token") || "")}`}
+                    download
+                    className="px-3.5 py-1.5 rounded-xl bg-blue-600 hover:bg-blue-700 text-white text-xs font-bold flex items-center space-x-1.5 transition-colors shadow-sm"
+                  >
+                    <Download className="w-3.5 h-3.5" />
+                    <span>Download {resumeData?.file_type?.toUpperCase() || 'File'}</span>
+                  </a>
+                )}
               </div>
             </div>
 
@@ -246,7 +251,7 @@ const ProfilePage = () => {
             {resumeData?.file_type === 'pdf' && docViewMode === "document" ? (
               <div className="w-full h-[65vh] rounded-2xl overflow-hidden border border-slate-200 shadow-sm bg-slate-100">
                 <iframe
-                  src={`http://localhost:8000/resume/${id}/raw#toolbar=1`}
+                  src={`${API_BASE_URL}/resume/${id}/raw?token=${encodeURIComponent(localStorage.getItem("token") || "")}#toolbar=1`}
                   className="w-full h-full border-none"
                   title="Candidate Resume PDF"
                 />

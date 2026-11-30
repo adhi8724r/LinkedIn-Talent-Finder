@@ -12,7 +12,7 @@ import tempfile
 from typing import List, Optional
 from fastapi import APIRouter, HTTPException, Depends, UploadFile, File, Query
 from sqlalchemy.orm import Session
-from sqlalchemy import or_
+from sqlalchemy import or_, func
 
 sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
 
@@ -22,7 +22,7 @@ from models import Resume, SearchHistory, User
 from routes.auth import require_admin
 from routes.resumes import clean_display_name
 from ingest_resumes import extract_text, extract_candidate_info
-from services.search_batch import get_qdrant_client, get_embedder
+from services.search_batch import get_qdrant_client, get_embedder, encode_text
 from qdrant_client.models import PointStruct, PointIdsList
 
 router = APIRouter(dependencies=[Depends(require_admin)])
@@ -32,7 +32,7 @@ os.makedirs(RESUMES_DIR, exist_ok=True)
 
 
 @router.get("/stats")
-async def get_admin_stats(db: Session = Depends(get_db)):
+def get_admin_stats(db: Session = Depends(get_db)):
     """Fetch system health and talent pool repository metrics."""
     total_candidates = db.query(Resume).count()
     total_searches = db.query(SearchHistory).count()
@@ -61,12 +61,18 @@ async def get_admin_stats(db: Session = Depends(get_db)):
 
 
 @router.get("/recruiters")
-async def list_registered_recruiters(db: Session = Depends(get_db)):
+def list_registered_recruiters(db: Session = Depends(get_db)):
     """List all registered recruiters and team members with their search activity."""
     users = db.query(User).order_by(User.id.asc()).all()
+    counts_rows = (
+        db.query(SearchHistory.user_email, func.count(SearchHistory.id))
+        .group_by(SearchHistory.user_email)
+        .all()
+    )
+    search_counts = {email: count for email, count in counts_rows if email}
     result = []
     for u in users:
-        searches_count = db.query(SearchHistory).filter(SearchHistory.user_email == u.email).count()
+        searches_count = search_counts.get(u.email, 0)
         result.append({
             "id": u.id,
             "name": u.name,
@@ -80,7 +86,7 @@ async def list_registered_recruiters(db: Session = Depends(get_db)):
 
 
 @router.get("/candidates")
-async def list_admin_candidates(
+def list_admin_candidates(
     search: Optional[str] = None,
     limit: int = Query(20, ge=1, le=100),
     offset: int = Query(0, ge=0),
@@ -122,7 +128,7 @@ async def list_admin_candidates(
 
 
 @router.delete("/candidates/{document_id}")
-async def delete_candidate(document_id: str, db: Session = Depends(get_db)):
+def delete_candidate(document_id: str, db: Session = Depends(get_db)):
     """Delete candidate from PostgreSQL, Qdrant vector database, and disk storage."""
     candidate = db.query(Resume).filter(Resume.document_id == document_id).first()
     if not candidate:
@@ -155,7 +161,7 @@ async def delete_candidate(document_id: str, db: Session = Depends(get_db)):
 
 
 @router.post("/upload-resumes")
-async def upload_resumes_batch(
+def upload_resumes_batch(
     files: List[UploadFile] = File(...),
     db: Session = Depends(get_db)
 ):
@@ -170,29 +176,38 @@ async def upload_resumes_batch(
     temp_dir = tempfile.mkdtemp(prefix="tf_admin_upload_")
     files_to_process = []
 
+    MAX_FILE_BYTES = 25 * 1024 * 1024
+    MAX_ZIP_UNCOMPRESSED_BYTES = 100 * 1024 * 1024
+
     try:
-        # 1. Save uploaded files or extract ZIP
+        # 1. Save uploaded files or extract ZIP with size limits
         for upload in files:
-            orig_name = upload.filename or "unknown_file"
+            orig_name = os.path.basename(upload.filename or "unknown_file")
             ext = os.path.splitext(orig_name)[1].lower()
+            content_bytes = upload.file.read()
+            if len(content_bytes) > MAX_FILE_BYTES:
+                raise HTTPException(status_code=413, detail=f"File '{orig_name}' exceeds 25 MB limit.")
 
             if ext == ".zip":
                 zip_path = os.path.join(temp_dir, orig_name)
                 with open(zip_path, "wb") as f:
-                    shutil.copyfileobj(upload.file, f)
-                
-                # Unzip contents
+                    f.write(content_bytes)
+
+                # Unzip contents with zip-bomb guard
                 with zipfile.ZipFile(zip_path, 'r') as zip_ref:
+                    total_uncompressed = sum(m.file_size for m in zip_ref.infolist())
+                    if total_uncompressed > MAX_ZIP_UNCOMPRESSED_BYTES:
+                        raise HTTPException(status_code=413, detail="ZIP archive uncompressed size exceeds 100 MB limit.")
                     for member in zip_ref.namelist():
                         member_ext = os.path.splitext(member)[1].lower()
-                        # Avoid mac metadata folders or non-resume files
-                        if member_ext in [".pdf", ".docx", ".doc", ".txt"] and not member.startswith("__MACOSX"):
+                        # Avoid mac metadata folders, path traversal, or non-resume files
+                        if member_ext in [".pdf", ".docx", ".doc", ".txt"] and not member.startswith("__MACOSX") and ".." not in member:
                             extracted_path = zip_ref.extract(member, temp_dir)
                             files_to_process.append(extracted_path)
             elif ext in [".pdf", ".docx", ".doc", ".txt"]:
                 dest_path = os.path.join(temp_dir, orig_name)
                 with open(dest_path, "wb") as f:
-                    shutil.copyfileobj(upload.file, f)
+                    f.write(content_bytes)
                 files_to_process.append(dest_path)
 
         if not files_to_process:
@@ -200,12 +215,12 @@ async def upload_resumes_batch(
 
         # 2. Lazy load embedder
         try:
-            embedder = get_embedder()
+            get_embedder()
             qdrant = get_qdrant_client()
-            embed_instruction = "Represent the resume for finding candidate profiles:"
+            has_embedder = True
         except Exception as e:
             print(f"⚠️ Vector model loading error: {e}")
-            embedder = None
+            has_embedder = False
             qdrant = None
 
         indexed_count = 0
@@ -225,15 +240,23 @@ async def upload_resumes_batch(
 
                 info = extract_candidate_info(fname, raw_text)
 
-                # Copy to permanent applicants_resumes folder
-                perm_path = os.path.join(RESUMES_DIR, fname)
-                shutil.copy2(fpath, perm_path)
-
                 # Check if candidate email already exists
                 existing = db.query(Resume).filter(Resume.email == info["email"]).first()
+
+                # Avoid overwriting another candidate's file with the same basename
+                stored_fname = fname
+                perm_path = os.path.join(RESUMES_DIR, stored_fname)
+                if os.path.exists(perm_path) and (not existing or existing.filename != stored_fname):
+                    stored_fname = f"{uuid.uuid4().hex[:8]}_{fname}"
+                    perm_path = os.path.join(RESUMES_DIR, stored_fname)
+                shutil.copy2(fpath, perm_path)
+
                 if existing:
                     doc_id = existing.document_id
-                    existing.filename = fname
+                    existing.name = info["name"]
+                    existing.mobile_number = info["mobile_number"]
+                    existing.location = info["location"]
+                    existing.filename = stored_fname
                     existing.file_type = ext
                     existing.raw_text = raw_text
                     existing.skills = info["skills"]
@@ -252,7 +275,7 @@ async def upload_resumes_batch(
                         skills=info["skills"],
                         prev_roles=info["prev_roles"],
                         location=info["location"],
-                        filename=fname,
+                        filename=stored_fname,
                         file_type=ext,
                         raw_text=raw_text,
                     )
@@ -261,7 +284,7 @@ async def upload_resumes_batch(
                     indexed_count += 1
 
                 # Qdrant Vector Upsert
-                if embedder and qdrant:
+                if has_embedder and qdrant:
                     try:
                         emb_text = (
                             f"{info['name']} - Skills: {', '.join(info['skills'])}. "
@@ -269,7 +292,7 @@ async def upload_resumes_batch(
                             f"Experience: {info['years_experience']} years. "
                             f"Resume: {raw_text[:1500]}"
                         )
-                        vector = embedder.encode([[embed_instruction, emb_text]])[0].tolist()
+                        vector = encode_text(emb_text, is_query=False)
                         qdrant.upsert(
                             collection_name=settings.qdrant_collection,
                             points=[

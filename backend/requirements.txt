@@ -10,17 +10,13 @@ bcrypt
 sqlalchemy 
 psycopg2-binary 
 qdrant-client 
-sentence-transformers 
+fastembed 
 pymupdf
 python-docx
 
-ollama
 tqdm
 pdfplumber
 
 langchain
 langchain-core
-langchain-ollama
-langchain-community  
 langchain-groq
-InstructorEmbedding

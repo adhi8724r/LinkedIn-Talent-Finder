@@ -10,10 +10,15 @@ router = APIRouter()
 
 def get_current_user_model(request: Request, db: Session = Depends(get_db)) -> User:
     auth_header = request.headers.get("Authorization")
-    if not auth_header:
+    token = None
+    if auth_header and auth_header.startswith("Bearer "):
+        token = auth_header.replace("Bearer ", "", 1).strip()
+    elif request.query_params.get("token"):
+        token = request.query_params.get("token").strip()
+
+    if not token:
         raise HTTPException(status_code=401, detail="Missing auth token")
 
-    token = auth_header.replace("Bearer ", "").strip()
     payload = verify_token(token)
     if not payload or "email" not in payload:
         raise HTTPException(status_code=401, detail="Invalid token")
@@ -36,7 +41,8 @@ def signup(state: SignUpRequest, db: Session = Depends(get_db)):
         raise HTTPException(status_code=400, detail="Email already registered")
 
     hashed_pw = bcrypt.hashpw(state.password.encode(), bcrypt.gensalt()).decode()
-    role = getattr(state, "role", "recruiter") or "recruiter"
+    # Never trust client-supplied role on public signup; always assign recruiter
+    role = "recruiter"
     organization = (state.organization or "").strip() or "Independent"
 
     new_user = User(

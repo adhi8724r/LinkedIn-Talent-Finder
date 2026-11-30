@@ -10,6 +10,7 @@ ENV/
 *.env
 *.log
 backend/myenv
+backend/applicants_resumes_originals/
 
 # React (frontend)
 node_modules/

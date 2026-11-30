@@ -2,10 +2,12 @@ import os
 import re
 import time
 import json
+import hashlib
 import threading
 import warnings
 import logging
-from typing import List
+from concurrent.futures import ThreadPoolExecutor
+from typing import List, Dict, Tuple
 from pydantic import BaseModel, Field
 from qdrant_client import QdrantClient
 from langchain_core.output_parsers import PydanticOutputParser
@@ -102,16 +104,25 @@ Return your result using this exact structure:
 """
 )
 
-# === Lazy Loaded Clients and Models ===
+# === Lazy Loaded Clients, Models, and Search Cache ===
 _qdrant_client = None
 _embedder = None
 _embedder_lock = threading.Lock()
+_chain_lock = threading.Lock()
 _chain = None
+_search_cache: Dict[str, Tuple[float, List[CandidateScore]]] = {}
+_search_cache_lock = threading.Lock()
+SEARCH_CACHE_TTL = 3600  # 1 hour
 
 def get_qdrant_client():
     global _qdrant_client
     if _qdrant_client is None:
-        _qdrant_client = QdrantClient(url=settings.qdrant_host, timeout=30.0, check_compatibility=False)
+        _qdrant_client = QdrantClient(
+            url=settings.qdrant_host,
+            api_key=settings.qdrant_api_key or None,
+            timeout=30.0,
+            check_compatibility=False,
+        )
     return _qdrant_client
 
 def get_embedder():
@@ -119,16 +130,21 @@ def get_embedder():
     if _embedder is None:
         with _embedder_lock:
             if _embedder is None:
-                from InstructorEmbedding import INSTRUCTOR
-                if not hasattr(INSTRUCTOR, '_text_length'):
-                    def _tl(self, text):
-                        if isinstance(text, dict): return len(next(iter(text.values())))
-                        elif not hasattr(text, '__len__'): return 1
-                        elif len(text) == 0 or isinstance(text[0], int): return len(text)
-                        else: return sum([len(t) for t in text])
-                    INSTRUCTOR._text_length = _tl
-                _embedder = INSTRUCTOR("hkunlp/instructor-large")
+                from fastembed import TextEmbedding
+                _embedder = TextEmbedding(model_name=settings.embedding_model)
     return _embedder
+
+def encode_text(text: str, is_query: bool = False) -> List[float]:
+    """Encode a job description or resume text using FastEmbed (ONNX, no PyTorch)."""
+    embedder = get_embedder()
+    if is_query and hasattr(embedder, "query_embed"):
+        vec = next(embedder.query_embed([text]))
+        return vec.tolist()
+    if hasattr(embedder, "passage_embed"):
+        vec = next(embedder.passage_embed([text]))
+        return vec.tolist()
+    vec = next(embedder.embed([text]))
+    return vec.tolist()
 
 _llm = None
 _chain = None
@@ -136,54 +152,63 @@ _chain = None
 def get_llm(model_override: str = None):
     global _llm, GROQ_MODEL
     current_key = settings.search_api_key
-    if model_override:
-        GROQ_MODEL = model_override
-        from langchain_groq import ChatGroq
-        _llm = ChatGroq(
-            model=GROQ_MODEL,
-            temperature=0,
-            max_tokens=4096,
-            api_key=current_key
-        )
-        return _llm
+    with _chain_lock:
+        if model_override:
+            GROQ_MODEL = model_override
+            from langchain_groq import ChatGroq
+            _llm = ChatGroq(
+                model=GROQ_MODEL,
+                temperature=0,
+                max_tokens=4096,
+                api_key=current_key
+            )
+            return _llm
 
-    if _llm is None:
-        GROQ_MODEL = resolve_groq_model(current_key)
-        from langchain_groq import ChatGroq
-        _llm = ChatGroq(
-            model=GROQ_MODEL,
-            temperature=0,
-            max_tokens=4096,
-            api_key=current_key
-        )
-    return _llm
+        if _llm is None:
+            GROQ_MODEL = resolve_groq_model(current_key)
+            from langchain_groq import ChatGroq
+            _llm = ChatGroq(
+                model=GROQ_MODEL,
+                temperature=0,
+                max_tokens=4096,
+                api_key=current_key
+            )
+        return _llm
 
 def get_chain(force_refresh: bool = False):
     global _chain
     if _chain is None or force_refresh:
         llm = get_llm()
-        _chain = prompt | llm | parser
+        with _chain_lock:
+            if _chain is None or force_refresh:
+                _chain = prompt | llm | parser
     return _chain
 
 def run_search_pipeline(job_description: str, top_k: int = 10) -> List[CandidateScore]:
-    qdrant = get_qdrant_client()
-    embedder = get_embedder()
-    chain = get_chain()
-
     # Respect the top_k requested by recruiter from frontend slider (clamped between 3 and 30)
     target_k = max(3, min(top_k, 30))
 
     # Budget JD token length to keep prompts well within Groq rate limits
     clean_jd = (job_description or "").strip()[:2000]
 
-    query_instruction = "Represent the job description for matching resumes:"
-    query_vector = embedder.encode([[query_instruction, clean_jd]])[0].tolist()
+    # Check in-memory TTL cache for instant repeat searches
+    cache_key = hashlib.sha256(f"{clean_jd.lower()}::{target_k}".encode("utf-8")).hexdigest()
+    now = time.time()
+    with _search_cache_lock:
+        cached = _search_cache.get(cache_key)
+        if cached and (now - cached[0]) < SEARCH_CACHE_TTL:
+            return cached[1]
 
-    # Step 1: Broad semantic retrieval via Qdrant for exactly target_k candidates
+    qdrant = get_qdrant_client()
+    chain = get_chain()
+
+    query_vector = encode_text(clean_jd, is_query=True)
+
+    # Step 1: Broad semantic retrieval via Qdrant for target_k candidates
     search_results = qdrant.query_points(
         collection_name=QDRANT_COLLECTION,
         query=query_vector,
-        score_threshold=0.45,
+        score_threshold=0.35,
         with_payload=True,
         limit=target_k,
     ).points
@@ -218,30 +243,24 @@ def run_search_pipeline(job_description: str, top_k: int = 10) -> List[Candidate
         if p.payload and p.payload.get("document_id")
     ]
 
-    all_ranked = []
-    seen_ids = set()
-
-    # Step 3: Batch evaluation with rate-limit pacing and backoff
-    for i in range(0, len(candidate_payloads), BATCH_SIZE):
-        batch = candidate_payloads[i:i + BATCH_SIZE]
-        batch_num = i // BATCH_SIZE + 1
-
-        # Smooth out token arrival rate to prevent burst-limit triggers
-        if i > 0:
-            time.sleep(0.5)
+    def _evaluate_batch(batch_idx: int, batch: List[Dict]) -> List[CandidateScore]:
+        batch_num = batch_idx + 1
+        local_chain = chain
+        batch_scores: List[CandidateScore] = []
+        batch_seen = set()
 
         success = False
         for attempt in range(2):
             try:
-                result = chain.invoke({
+                result = local_chain.invoke({
                     "job_description": clean_jd,
                     "candidates": json.dumps(batch),
                     "format_instructions": parser.get_format_instructions()
                 })
                 for r in result.results:
-                    if r.id not in seen_ids:
-                        all_ranked.append(r)
-                        seen_ids.add(r.id)
+                    if r.id not in batch_seen:
+                        batch_scores.append(r)
+                        batch_seen.add(r.id)
                 success = True
                 break
             except Exception as e:
@@ -258,7 +277,7 @@ def run_search_pipeline(job_description: str, top_k: int = 10) -> List[Candidate
                 elif "model_not_found" in err_str or "does not exist" in err_str:
                     print(f"⚠️ Model '{GROQ_MODEL}' unavailable. Switching to 'openai/gpt-oss-120b'...")
                     get_llm(model_override="openai/gpt-oss-120b")
-                    chain = get_chain(force_refresh=True)
+                    local_chain = get_chain(force_refresh=True)
                     continue
                 else:
                     # Non-rate-limit parsing error: try regex recovery from raw LLM output
@@ -274,9 +293,9 @@ def run_search_pipeline(job_description: str, top_k: int = 10) -> List[Candidate
                         matches = re.findall(r'\{\s*"id"\s*:\s*"([^"]+)"\s*,\s*"score"\s*:\s*(\d+)\s*\}', raw_text)
                         if matches:
                             for cid, sc in matches:
-                                if cid not in seen_ids:
-                                    all_ranked.append(CandidateScore(id=cid, score=int(sc)))
-                                    seen_ids.add(cid)
+                                if cid not in batch_seen:
+                                    batch_scores.append(CandidateScore(id=cid, score=int(sc)))
+                                    batch_seen.add(cid)
                             success = True
                     except Exception as rec_err:
                         print(f"⚠️ Resilient raw recovery failed: {rec_err}")
@@ -286,10 +305,35 @@ def run_search_pipeline(job_description: str, top_k: int = 10) -> List[Candidate
             # Fall back to Qdrant semantic vector similarity score if LLM was rate-limited
             for c in batch:
                 cid = c["id"]
-                if cid not in seen_ids:
+                if cid not in batch_seen:
                     sc = vector_scores.get(cid, 65)
-                    all_ranked.append(CandidateScore(id=cid, score=sc))
-                    seen_ids.add(cid)
+                    batch_scores.append(CandidateScore(id=cid, score=sc))
+                    batch_seen.add(cid)
+
+        return batch_scores
+
+    all_ranked = []
+    seen_ids = set()
+
+    # Step 3: Batch evaluation (parallelized across batches when >1 batch)
+    batches = [
+        candidate_payloads[i:i + BATCH_SIZE]
+        for i in range(0, len(candidate_payloads), BATCH_SIZE)
+    ]
+
+    if len(batches) == 1:
+        batch_outputs = [_evaluate_batch(0, batches[0])]
+    elif len(batches) > 1:
+        with ThreadPoolExecutor(max_workers=min(3, len(batches))) as executor:
+            batch_outputs = list(executor.map(lambda args: _evaluate_batch(*args), enumerate(batches)))
+    else:
+        batch_outputs = []
+
+    for batch_scores in batch_outputs:
+        for r in batch_scores:
+            if r.id not in seen_ids:
+                all_ranked.append(r)
+                seen_ids.add(r.id)
 
     # Step 4: Include any remaining candidates from Qdrant vector search if needed
     for p in search_results:
@@ -298,4 +342,9 @@ def run_search_pipeline(job_description: str, top_k: int = 10) -> List[Candidate
             all_ranked.append(CandidateScore(id=doc_id, score=vector_scores.get(doc_id, 55)))
             seen_ids.add(doc_id)
 
-    return sorted(all_ranked, key=lambda x: x.score, reverse=True)[:top_k]
+    final_results = sorted(all_ranked, key=lambda x: x.score, reverse=True)[:target_k]
+    with _search_cache_lock:
+        if len(_search_cache) > 100:
+            _search_cache.clear()
+        _search_cache[cache_key] = (time.time(), final_results)
+    return final_results

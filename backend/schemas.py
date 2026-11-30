@@ -7,7 +7,6 @@ class SignUpRequest(BaseModel):
     number: str
     password: str
     organization: Optional[str] = "Independent"
-    role: Optional[str] = "recruiter"
 
 class LoginRequest(BaseModel):
     email: EmailStr

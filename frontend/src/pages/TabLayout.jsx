@@ -1,4 +1,4 @@
-import React, { useState, useCallback, useMemo, useRef, useEffect } from "react";
+import React, { useState, useCallback, useMemo, useRef, useEffect, lazy, Suspense } from "react";
 import {
   FileText, Search, BarChart3, Briefcase, User, LogOut, ShieldCheck,
   Clock, X, Mail, Phone, Trash2, ArrowRight, CheckCircle2, Loader2, Building2
@@ -6,9 +6,18 @@ import {
 import { useNavigate } from "react-router-dom";
 import { useAuth } from "./AuthContext";
 import InputPage from "./input";
-import SearchResults from "./SearchResults";
-import Dashboard from "./dashboard";
-import AdminPortal from "./AdminPortal";
+import { API_BASE_URL } from "../config";
+
+const SearchResults = lazy(() => import("./SearchResults"));
+const Dashboard = lazy(() => import("./dashboard"));
+const AdminPortal = lazy(() => import("./AdminPortal"));
+
+const TabFallback = () => (
+  <div className="py-20 flex flex-col items-center justify-center text-slate-400 space-y-2">
+    <Loader2 className="w-7 h-7 animate-spin text-blue-600" />
+    <span className="text-xs font-medium">Loading view...</span>
+  </div>
+);
 
 const formatTimeAgo = (dateStr) => {
   if (!dateStr) return "";
@@ -102,7 +111,7 @@ const TabLayout = () => {
     try {
       setLoadingHistory(true);
       const token = localStorage.getItem("token");
-      const res = await fetch("http://localhost:8000/searches/history", {
+      const res = await fetch(`${API_BASE_URL}/searches/history`, {
         headers: token ? { Authorization: `Bearer ${token}` } : {}
       });
       if (res.ok) {
@@ -126,7 +135,10 @@ const TabLayout = () => {
 
   const handleLoadHistorySearch = async (historyId) => {
     try {
-      const res = await fetch(`http://localhost:8000/searches/history/${historyId}`);
+      const token = localStorage.getItem("token");
+      const res = await fetch(`${API_BASE_URL}/searches/history/${historyId}`, {
+        headers: token ? { Authorization: `Bearer ${token}` } : {}
+      });
       if (res.ok) {
         const data = await res.json();
         setJobDescription(data.job_description || "");
@@ -142,8 +154,10 @@ const TabLayout = () => {
   const handleDeleteHistory = async (e, historyId) => {
     e.stopPropagation();
     try {
-      const res = await fetch(`http://localhost:8000/searches/history/${historyId}`, {
-        method: "DELETE"
+      const token = localStorage.getItem("token");
+      const res = await fetch(`${API_BASE_URL}/searches/history/${historyId}`, {
+        method: "DELETE",
+        headers: token ? { Authorization: `Bearer ${token}` } : {}
       });
       if (res.ok) {
         setHistoryList((prev) => prev.filter((h) => h.id !== historyId));
@@ -192,7 +206,7 @@ const TabLayout = () => {
       if (!token) return;
 
       try {
-        const res = await fetch("http://localhost:8000/auth/me", {
+        const res = await fetch(`${API_BASE_URL}/auth/me`, {
           headers: {
             Authorization: `Bearer ${token}`,
           },
@@ -338,21 +352,23 @@ const TabLayout = () => {
 
       {/* Main Tab View Area */}
       <main className="flex-1 max-w-7xl w-full mx-auto p-4 sm:p-6 lg:p-8">
-        {activeTab === 'Job Description' && (
-          <InputPage
-            activeTab={activeTab}
-            onTabChange={setActiveTab}
-            jobDescription={jobDescription}
-            setJobDescription={setJobDescription}
-            setSearchResults={setSearchResults}
-          />
-        )}
-        {activeTab === 'Search Results' && (
-          <SearchResults results={searchResults} onTabChange={setActiveTab} />
-        )}
-        {activeTab === 'Dashboard' && (
-          <Dashboard results={searchResults} />
-        )}
+        <Suspense fallback={<TabFallback />}>
+          {activeTab === 'Job Description' && (
+            <InputPage
+              activeTab={activeTab}
+              onTabChange={setActiveTab}
+              jobDescription={jobDescription}
+              setJobDescription={setJobDescription}
+              setSearchResults={setSearchResults}
+            />
+          )}
+          {activeTab === 'Search Results' && (
+            <SearchResults results={searchResults} onTabChange={setActiveTab} />
+          )}
+          {activeTab === 'Dashboard' && (
+            <Dashboard results={searchResults} />
+          )}
+        </Suspense>
         {activeTab === 'History' && (
           <div className="space-y-6 animate-in fade-in duration-300">
             {/* Header banner */}
@@ -444,7 +460,9 @@ const TabLayout = () => {
           </div>
         )}
         {activeTab === 'Admin Portal' && (
-          <AdminPortal onTabChange={setActiveTab} />
+          <Suspense fallback={<TabFallback />}>
+            <AdminPortal onTabChange={setActiveTab} />
+          </Suspense>
         )}
       </main>
 

@@ -25,6 +25,7 @@ services:
   pgadmin:
     image: dpage/pgadmin4
     container_name: talent_finder_pgadmin
+    profiles: ["tools"]
     restart: always
     environment:
       PGADMIN_DEFAULT_EMAIL: admin@admin.com

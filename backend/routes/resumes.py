@@ -9,25 +9,13 @@ from typing import List, Optional
 from sqlalchemy.orm import Session
 from services.search_batch import run_search_pipeline
 from db import get_db
-from models import Resume, SearchHistory
-from utils.jwt import verify_token
+from models import Resume, SearchHistory, User
+from routes.auth import get_current_user_model
 import traceback
 
 router = APIRouter()
 
 RESUMES_DIR = os.path.join(os.path.dirname(os.path.dirname(os.path.abspath(__file__))), "applicants_resumes")
-
-def get_user_email_from_request(req: Request) -> Optional[str]:
-    """Extract authenticated user email from Bearer token if present."""
-    auth_header = req.headers.get("Authorization")
-    if not auth_header:
-        return None
-    token = auth_header.replace("Bearer ", "").strip()
-    try:
-        payload = verify_token(token)
-        return payload.get("email") if payload else None
-    except Exception:
-        return None
 
 def clean_display_name(raw_name: str) -> str:
     if not raw_name:
@@ -87,11 +75,16 @@ def extract_file_content(file_path: str):
                     page_text = page.get_text()
                     paragraphs.extend([p.strip() for p in page_text.split("\n\n") if p.strip()])
             return {"type": "pdf", "text": "\n\n".join(paragraphs), "paragraphs": paragraphs}
-        elif ext in [".txt", ".doc"]:
+        elif ext == ".doc":
+            from ingest_resumes import extract_text_from_doc
+            text = extract_text_from_doc(file_path)
+            paragraphs = [p.strip() for p in text.split("\n") if p.strip()]
+            return {"type": "doc", "text": text, "paragraphs": paragraphs}
+        elif ext == ".txt":
             with open(file_path, "r", encoding="utf-8", errors="ignore") as f:
                 text = f.read().strip()
             paragraphs = [p.strip() for p in text.split("\n") if p.strip()]
-            return {"type": ext.lstrip("."), "text": text, "paragraphs": paragraphs}
+            return {"type": "txt", "text": text, "paragraphs": paragraphs}
     except Exception as e:
         print(f"Error reading file {file_path}: {e}")
     return {"type": "unknown", "text": "", "paragraphs": []}
@@ -113,33 +106,49 @@ class CandidateProfile(BaseModel):
 
     model_config = ConfigDict(from_attributes=True)
 
+def _fetch_resumes_map(db: Session, doc_ids: List[str]) -> dict:
+    """Batch-fetch Resume rows by document_id in a single SQL query."""
+    if not doc_ids:
+        return {}
+    rows = db.query(Resume).filter(Resume.document_id.in_(doc_ids)).all()
+    return {row.document_id: row for row in rows}
+
+def _to_candidate_profile(profile: Resume, score: float = 0.0) -> CandidateProfile:
+    """Safely map a Resume ORM row (which may have nullable columns) to CandidateProfile."""
+    return CandidateProfile(
+        document_id=profile.document_id or "",
+        name=clean_display_name(profile.name),
+        email=profile.email or "N/A",
+        mobile_number=profile.mobile_number or "N/A",
+        years_experience=float(profile.years_experience) if profile.years_experience is not None else 0.0,
+        skills=profile.skills or [],
+        prev_roles=profile.prev_roles or [],
+        location=profile.location or "Remote / Hybrid",
+        score=score,
+    )
+
 @router.post("/search", response_model=List[CandidateProfile])
-async def search_resumes(request: SearchRequest, req: Request, db: Session = Depends(get_db)):
+def search_resumes(
+    request: SearchRequest,
+    current_user: User = Depends(get_current_user_model),
+    db: Session = Depends(get_db),
+):
     try:
-        user_email = get_user_email_from_request(req)
+        user_email = current_user.email
         query_hash = hashlib.sha256(request.job_description.strip().lower().encode("utf-8")).hexdigest()
 
         results = run_search_pipeline(request.job_description, request.top_k)
 
+        resume_map = _fetch_resumes_map(db, [r.id for r in results])
         profiles = []
         raw_scores = []
         for r in results:
-            profile = db.query(Resume).filter(Resume.document_id == r.id).first()
+            profile = resume_map.get(r.id)
             if not profile:
                 continue
             score_val = round(r.score, 2)
             raw_scores.append({"id": r.id, "score": score_val})
-            profiles.append(CandidateProfile(
-                document_id=r.id,
-                name=clean_display_name(profile.name),
-                email=profile.email,
-                mobile_number=profile.mobile_number,
-                years_experience=profile.years_experience,
-                skills=profile.skills or [],
-                prev_roles=profile.prev_roles or [],
-                location=profile.location,
-                score=score_val
-            ))
+            profiles.append(_to_candidate_profile(profile, score=score_val))
 
         # Persist to search_history
         try:
@@ -169,13 +178,12 @@ async def search_resumes(request: SearchRequest, req: Request, db: Session = Dep
         return JSONResponse(status_code=500, content={"detail": str(e)})
 
 @router.get("/searches/history")
-async def get_search_history(req: Request, db: Session = Depends(get_db)):
-    """Fetch recent search history for the user or latest searches."""
-    user_email = get_user_email_from_request(req)
-    query = db.query(SearchHistory)
-    if user_email:
-        query = query.filter(SearchHistory.user_email == user_email)
-    
+def get_search_history(
+    current_user: User = Depends(get_current_user_model),
+    db: Session = Depends(get_db),
+):
+    """Fetch recent search history for the authenticated user."""
+    query = db.query(SearchHistory).filter(SearchHistory.user_email == current_user.email)
     searches = query.order_by(SearchHistory.created_at.desc()).limit(20).all()
     return [
         {
@@ -190,29 +198,27 @@ async def get_search_history(req: Request, db: Session = Depends(get_db)):
     ]
 
 @router.get("/searches/history/{search_id}")
-async def get_search_by_id(search_id: int, db: Session = Depends(get_db)):
-    """Rehydrate a saved search with candidate details in ~2ms without calling LLM."""
+def get_search_by_id(
+    search_id: int,
+    current_user: User = Depends(get_current_user_model),
+    db: Session = Depends(get_db),
+):
+    """Rehydrate a saved search with candidate details without calling LLM."""
     search_record = db.query(SearchHistory).filter(SearchHistory.id == search_id).first()
     if not search_record:
         raise HTTPException(status_code=404, detail="Search record not found")
+    if search_record.user_email != current_user.email and (current_user.role or "").lower() != "admin":
+        raise HTTPException(status_code=403, detail="Access denied")
 
+    items = search_record.results or []
+    resume_map = _fetch_resumes_map(db, [item.get("id") for item in items if item.get("id")])
     profiles = []
-    for item in (search_record.results or []):
+    for item in items:
         doc_id = item.get("id")
         score = item.get("score", 0)
-        profile = db.query(Resume).filter(Resume.document_id == doc_id).first()
+        profile = resume_map.get(doc_id)
         if profile:
-            profiles.append(CandidateProfile(
-                document_id=doc_id,
-                name=clean_display_name(profile.name),
-                email=profile.email,
-                mobile_number=profile.mobile_number,
-                years_experience=profile.years_experience,
-                skills=profile.skills or [],
-                prev_roles=profile.prev_roles or [],
-                location=profile.location,
-                score=score
-            ))
+            profiles.append(_to_candidate_profile(profile, score=score))
 
     return {
         "id": search_record.id,
@@ -223,34 +229,38 @@ async def get_search_by_id(search_id: int, db: Session = Depends(get_db)):
     }
 
 @router.delete("/searches/history/{search_id}")
-async def delete_search_history(search_id: int, db: Session = Depends(get_db)):
+def delete_search_history(
+    search_id: int,
+    current_user: User = Depends(get_current_user_model),
+    db: Session = Depends(get_db),
+):
     search_record = db.query(SearchHistory).filter(SearchHistory.id == search_id).first()
     if not search_record:
         raise HTTPException(status_code=404, detail="Search record not found")
+    if search_record.user_email != current_user.email and (current_user.role or "").lower() != "admin":
+        raise HTTPException(status_code=403, detail="Access denied")
     db.delete(search_record)
     db.commit()
     return {"message": "Search record removed successfully"}
 
 @router.get("/profile/{document_id}", response_model=CandidateProfile)
-async def get_profile(document_id: str, db: Session = Depends(get_db)):
+def get_profile(
+    document_id: str,
+    current_user: User = Depends(get_current_user_model),
+    db: Session = Depends(get_db),
+):
     profile = db.query(Resume).filter(Resume.document_id == document_id).first()
     if not profile:
         raise HTTPException(status_code=404, detail="Profile not found")
-    
-    return CandidateProfile(
-        document_id=profile.document_id,
-        name=clean_display_name(profile.name),
-        email=profile.email,
-        mobile_number=profile.mobile_number,
-        years_experience=profile.years_experience,
-        skills=profile.skills or [],
-        prev_roles=profile.prev_roles or [],
-        location=profile.location,
-        score=0
-    )
+
+    return _to_candidate_profile(profile, score=0)
 
 @router.get("/resume/{document_id}/preview")
-async def preview_resume(document_id: str, db: Session = Depends(get_db)):
+def preview_resume(
+    document_id: str,
+    current_user: User = Depends(get_current_user_model),
+    db: Session = Depends(get_db),
+):
     profile = db.query(Resume).filter(Resume.document_id == document_id).first()
     if not profile:
         raise HTTPException(status_code=404, detail="Candidate not found")
@@ -299,7 +309,11 @@ async def preview_resume(document_id: str, db: Session = Depends(get_db)):
     }
 
 @router.get("/resume/{document_id}/download")
-async def download_resume(document_id: str, db: Session = Depends(get_db)):
+def download_resume(
+    document_id: str,
+    current_user: User = Depends(get_current_user_model),
+    db: Session = Depends(get_db),
+):
     profile = db.query(Resume).filter(Resume.document_id == document_id).first()
     if not profile:
         raise HTTPException(status_code=404, detail="Candidate not found")
@@ -311,7 +325,11 @@ async def download_resume(document_id: str, db: Session = Depends(get_db)):
     return FileResponse(file_path, filename=os.path.basename(file_path))
 
 @router.get("/resume/{document_id}/raw")
-async def stream_raw_resume(document_id: str, db: Session = Depends(get_db)):
+def stream_raw_resume(
+    document_id: str,
+    current_user: User = Depends(get_current_user_model),
+    db: Session = Depends(get_db),
+):
     """Stream resume file inline so PDFs can be viewed natively in browser iframe."""
     profile = db.query(Resume).filter(Resume.document_id == document_id).first()
     if not profile:

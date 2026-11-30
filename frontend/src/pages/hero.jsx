@@ -173,9 +173,9 @@ export default function Hero() {
                 className="text-4xl font-extrabold leading-tight mb-4"
               >
                 {/* Always force two lines on desktop */}
-                <span class="block text-4xl sm:text-5xl lg:text-6xl font-extrabold">Streamline your</span>
-                <span class="block text-4xl sm:text-5xl lg:text-6xl font-extrabold">recruitment with AI</span>
-                <span class="block text-4xl sm:text-5xl lg:text-6xl font-extrabold">Powered Tools.</span>
+                <span className="block text-4xl sm:text-5xl lg:text-6xl font-extrabold">Streamline your</span>
+                <span className="block text-4xl sm:text-5xl lg:text-6xl font-extrabold">recruitment with AI</span>
+                <span className="block text-4xl sm:text-5xl lg:text-6xl font-extrabold">Powered Tools.</span>
               </motion.h1>
               <motion.p
                 variants={itemVariants}
@@ -209,7 +209,7 @@ export default function Hero() {
             {/* Right - Brain Animation */}
             <motion.div
               variants={itemVariants}
-              className="w-full md:w-1/2 **max-w-md** flex justify-center md:pr-20"
+              className="w-full md:w-1/2 max-w-md flex justify-center md:pr-20"
             >
               <AnimatedBrain />
             </motion.div>

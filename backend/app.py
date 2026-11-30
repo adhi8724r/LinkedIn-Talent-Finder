@@ -11,6 +11,7 @@ warnings.filterwarnings("ignore", message=".*_target_device.*")
 
 from fastapi import FastAPI
 from fastapi.middleware.cors import CORSMiddleware
+from fastapi.middleware.gzip import GZipMiddleware
 from db import Base, engine
 from utils.qdrant_client import setup_qdrant
 from routes import resumes, admin
@@ -18,11 +19,12 @@ from routes.auth import router as auth_router
 from services.search_batch import get_embedder
 
 def prewarm_models():
-    """Pre-load InstructorEmbedding model in background to avoid search cold-starts."""
+    """Pre-load embedding model in background to avoid search cold-starts."""
     try:
-        print("🧠 Pre-warming InstructorEmbedding model into RAM...")
+        from config import settings
+        print(f"🧠 Pre-warming embedding model ({settings.embedding_model}) into RAM...")
         get_embedder()
-        print("✅ InstructorEmbedding model ready for instant searches!")
+        print("✅ Embedding model ready for instant searches!")
     except Exception as e:
         print(f"⚠️ Warning: Could not pre-warm embedder: {e}")
 
@@ -48,18 +50,29 @@ async def lifespan(app: FastAPI):
 app = FastAPI(lifespan=lifespan)
 
 # ✅ Enable CORS for frontend access
+from config import settings as app_settings
+allowed_origins = (
+    ["*"]
+    if app_settings.cors_origins.strip() == "*"
+    else [o.strip() for o in app_settings.cors_origins.split(",") if o.strip()]
+)
 app.add_middleware(
     CORSMiddleware,
-    allow_origins=["*"],  
-    allow_credentials=True,
+    allow_origins=allowed_origins,
+    allow_credentials=("*" not in allowed_origins),
     allow_methods=["*"],
     allow_headers=["*"],
 )
+app.add_middleware(GZipMiddleware, minimum_size=1000)
 
-# ✅ Root route
+# ✅ Root & Health routes
 @app.get("/")
 def read_root():
     return {"message": "LinkedIn Talent Finder API is running 🚀"}
+
+@app.get("/health")
+def health_check():
+    return {"status": "ok"}
 
 app.include_router(auth_router, prefix="/auth")
 app.include_router(resumes.router)
