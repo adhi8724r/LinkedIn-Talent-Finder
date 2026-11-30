@@ -274,6 +274,14 @@ def upload_resumes_batch(
         new_candidates = []
         qdrant_points = []
 
+        # Pre-fetch existing candidate lookup map in 1 query instead of N per-file queries
+        existing_rows = (
+            db.query(Resume)
+            .options(load_only(Resume.id, Resume.document_id, Resume.email, Resume.filename))
+            .all()
+        )
+        existing_by_email = {r.email: r for r in existing_rows if r.email}
+
         # 3. Stream-process each resume, explicitly releasing buffers and batching DB + Qdrant writes
         for fpath in files_to_process:
             fname = os.path.basename(fpath)
@@ -287,7 +295,7 @@ def upload_resumes_batch(
 
                 info = extract_candidate_info(fname, raw_text)
 
-                existing = db.query(Resume).filter(Resume.email == info["email"]).first()
+                existing = existing_by_email.get(info["email"])
 
                 stored_fname = fname
                 perm_path = os.path.join(RESUMES_DIR, stored_fname)

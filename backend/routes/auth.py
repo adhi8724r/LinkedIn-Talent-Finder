@@ -40,9 +40,9 @@ def get_current_user_cached(request: Request, db: Session = Depends(get_db)) -> 
         raise HTTPException(status_code=404, detail="User not found")
     return cached
 
-def require_admin(user: User = Depends(get_current_user_model)) -> User:
-    role = getattr(user, "role", "recruiter")
-    if role.lower() != "admin":
+def require_admin(user: dict = Depends(get_current_user_cached)) -> dict:
+    role = (user.get("role") or "recruiter").lower()
+    if role != "admin":
         raise HTTPException(status_code=403, detail="Access denied. Admin role required.")
     return user
 
